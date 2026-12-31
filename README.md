@@ -107,61 +107,61 @@ The following CSS selectors can help target article content and exclude unrelate
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `--` | | End of options (GNU/Linux). Remaining arguments are URLs. |
-| `URL` | | Page to clip. You can pass more than one. `inspect URL` prints diagnostics and writes nothing. |
-| `--file FILE` | | A file of URLs, one per line. |
-| `--output DIR` | `clips` | Where to write clips. |
-| `--stdout` | off | Print Markdown. Does not download images. |
-| `--overwrite` | off | Replace a clip that already exists. |
-| `--dry-run` | off | Show what would be written; do not write files. |
-| `--verbose` / `--quiet` | | Extra diagnostics, or silence `Wrote` and AI notices. |
-| `--format` | `markdown` | Output format (`markdown` only). |
-| `--timeout MS` | `20000` | HTTP timeout in milliseconds. |
-| `--user-agent UA` | `bloody-web-clipper/0.1.0` | Request User-Agent. |
-| `--filename TEMPLATE` | from the title | Filename using `{{var}}` placeholders. |
-| `--template FILE` | | Custom Markdown template. |
-| `--template-vars` | | List template variable names and exit. |
-| `--content MODE` | `article` | `article`, `full-page`, `selection`, or `auto`. |
-| `--selector CSS` | | Start from this element: tag, `#id`, `.class`, or `[attr=value]`. |
-| `--include-selector CSS` | | Keep matching elements. Repeatable. |
-| `--exclude-selector CSS` | | Drop matching elements. Repeatable. |
-| `--no-reader-mode` | off | Keep site chrome in article mode. |
-| `--keep-comments` | off | Keep comment sections when we can spot them. |
-| `--keep-navigation` | off | Keep site navigation. |
-| `--links MODE` | `inline` | `inline`, `appendix`, or `none`. |
-| `--link-targets MODE` | `all` | `all`, `external`, `internal`, or `none`. |
-| `--link-metadata` | off | Keep link title, rel, and type when the page has them. |
-| `--fetch-linked-pages` | off | Fetch allowed article links and append titles. |
-| `--selection TEXT` | | Clip this HTML or text instead of the whole page. |
-| `--selection-file FILE` | | Read that selection from a file. |
-| `--images MODE` | `reference` | `reference`, `download`, or `none`. |
-| `--image-min-width PX` | `0` | Skip images whose HTML `width` is smaller. |
-| `--no-image-alt` | off | Drop alt text (it is kept by default). |
-| `--videos MODE` | `reference` | `reference` or `none`. |
-| `--audio MODE` | `reference` | `reference`, `download`, or `none`. |
-| `--embeds MODE` | `reference` | `reference`, `placeholder`, or `none`. |
-| `--media-dir NAME` | `assets` | Folder name for downloaded images. |
-| `--max-media-count N` | `20` | Max number of images to download. |
-| `--image-max-size BYTES` | `2000000` | Max size of one downloaded image. |
-| `--tables MODE` | `preserve` | `preserve` or `none`. |
-| `--table-format FORMAT` | `markdown` | `markdown` or `html`. |
-| `--no-structured-data` | off | Skip JSON-LD (it is used by default). |
-| `--no-meta-tags` | off | Skip HTML meta / Open Graph / Twitter tags. |
-| `--microdata` | off | Fill empty fields from `itemprop` / RDFa `property`. |
-| `--no-metadata` | off | Keep provenance in YAML; skip extra metadata fills. |
-| `--frontmatter` | `yaml` | `yaml` or `none`. |
-| `--raw-html MODE` | `none` | `none` or `sidecar`. |
-| `--save-extraction-json` | off | Write a JSON sidecar of found fields. |
-| `--source-snapshot` | off | Write source HTML plus URL notes. |
-| `--ai` | off | Send the clip to an AI provider. |
-| `--ai-provider NAME` | OpenAI | `openai`, `anthropic`, `deepseek`, `responses`, or a base URL. |
-| `--ai-model MODEL` | `gpt-4o-mini` | Model name. |
-| `--ai-task TASK` | `summary` | `summary`, `metadata`, or `extract`. |
-| `--ai-prompt FILE` | | Extra instructions from a file. |
-| `--ai-output PLACE` | `append` | `append`, `frontmatter`, or `sidecar`. |
-| `--ai-budget N` | `2000` | Max prompt size / completion tokens. |
-| `--help` | | Show help. |
-| `--version` | | Show version. |
+| `URL` | | <ul><li>Clips the page; multiple URLs are accepted.</li><li>`inspect URL` prints diagnostics without writing files.</li></ul> |
+| `--` | | Ends option parsing; remaining arguments are URLs (GNU/Linux). |
+| `--file FILE` | | Reads URLs from a file, one per line. |
+| `--output DIR` | `clips` | Sets the directory for saved clips. |
+| `--stdout` | off | Prints Markdown to stdout; images are not downloaded. |
+| `--overwrite` | off | Replaces an existing clip file. |
+| `--dry-run` | off | Shows the write plan without creating files. |
+| `--verbose` / `--quiet` | | <ul><li>`--verbose` prints extra diagnostics.</li><li>`--quiet` suppresses `Wrote` and AI notices.</li></ul> |
+| `--format` | `markdown` | Selects the output format; currently only `markdown` is supported. |
+| `--timeout MS` | `20000` | Sets the HTTP request timeout in milliseconds. |
+| `--user-agent UA` | `bloody-web-clipper/0.1.0` | Sets the HTTP request User-Agent. |
+| `--filename TEMPLATE` | from the title | Builds the filename from `{{var}}` placeholders. |
+| `--template FILE` | | Uses a custom Markdown template. |
+| `--template-vars` | | Lists template variable names and exits. |
+| `--content MODE` | `article` | <ul><li>`article` extracts the main article.</li><li>`full-page` includes page sections beyond the article.</li><li>`selection` clips supplied HTML or text.</li><li>`auto` chooses article, then full-page if content is insufficient.</li></ul> |
+| `--selector CSS` | | Sets the content root using a tag, `#id`, `.class`, or `[attr=value]` selector. |
+| `--include-selector CSS` | | Keeps matching elements; repeatable. |
+| `--exclude-selector CSS` | | Removes matching elements; repeatable. |
+| `--no-reader-mode` | off | Keeps site chrome in article mode. |
+| `--keep-comments` | off | Keeps detectable comment sections. |
+| `--keep-navigation` | off | Keeps site navigation. |
+| `--links MODE` | `inline` | <ul><li>`inline` keeps links in the content.</li><li>`appendix` lists links after the content.</li><li>`none` omits links.</li></ul> |
+| `--link-targets MODE` | `all` | <ul><li>`all` keeps every link target.</li><li>`external` or `internal` keeps only that kind.</li><li>`none` removes link targets.</li></ul> |
+| `--link-metadata` | off | Keeps available link title, rel, and type attributes. |
+| `--fetch-linked-pages` | off | Fetches allowed article links and appends their titles. |
+| `--selection TEXT` | | Clips supplied HTML or text instead of the full page. |
+| `--selection-file FILE` | | Reads the HTML or text selection from a file. |
+| `--images MODE` | `reference` | <ul><li>`reference` keeps remote image links.</li><li>`download` saves images locally.</li><li>`none` omits images.</li></ul> |
+| `--image-min-width PX` | `0` | Skips images with a smaller HTML `width` attribute. |
+| `--no-image-alt` | off | Omits image alt text, captions, and credits. |
+| `--videos MODE` | `reference` | <ul><li>`reference` keeps video links; `none` omits them.</li></ul> |
+| `--audio MODE` | `reference` | <ul><li>`reference` keeps audio links.</li><li>`download` saves audio locally.</li><li>`none` omits audio.</li></ul> |
+| `--embeds MODE` | `reference` | <ul><li>`reference` keeps embed links.</li><li>`placeholder` writes `[embed: url]`.</li><li>`none` omits embeds.</li></ul> |
+| `--media-dir NAME` | `assets` | Sets the folder for downloaded media. |
+| `--max-media-count N` | `20` | Limits downloaded media and linked-page fetches. |
+| `--image-max-size BYTES` | `2000000` | Limits the download size of each image. |
+| `--tables MODE` | `preserve` | <ul><li>`preserve` keeps tables; `none` omits them.</li></ul> |
+| `--table-format FORMAT` | `markdown` | <ul><li>`markdown` renders Markdown tables; `html` renders HTML tables.</li></ul> |
+| `--no-structured-data` | off | Skips JSON-LD extraction (enabled by default). |
+| `--no-meta-tags` | off | Skips HTML meta, Open Graph, and Twitter tags. |
+| `--microdata` | off | Fills empty fields from `itemprop` and RDFa `property` values. |
+| `--no-metadata` | off | Keeps provenance in YAML while skipping extra metadata fills. |
+| `--frontmatter` | `yaml` | <ul><li>`yaml` includes frontmatter; `none` omits it.</li></ul> |
+| `--raw-html MODE` | `none` | <ul><li>`none` skips raw HTML; `sidecar` saves it separately.</li></ul> |
+| `--save-extraction-json` | off | Writes extracted fields to a JSON sidecar. |
+| `--source-snapshot` | off | Writes source HTML with URL notes. |
+| `--ai` | off | Sends the clip to the selected AI provider. |
+| `--ai-provider NAME` | OpenAI | Selects `openai`, `anthropic`, `deepseek`, `responses`, or a custom base URL. |
+| `--ai-model MODEL` | `gpt-4o-mini` | Selects the provider's model name. |
+| `--ai-task TASK` | `summary` | <ul><li>`summary` summarizes the clip.</li><li>`metadata` enriches metadata.</li><li>`extract` performs structured extraction.</li></ul> |
+| `--ai-prompt FILE` | | Adds instructions from a prompt file. |
+| `--ai-output PLACE` | `append` | <ul><li>`append` adds AI output to the document.</li><li>`frontmatter` stores it in YAML.</li><li>`sidecar` saves it separately.</li></ul> |
+| `--ai-budget N` | `2000` | Sets the prompt size and completion token limit. |
+| `--help` | | Shows command help. |
+| `--version` | | Shows the program version. |
 
 ## Development
 
@@ -173,7 +173,11 @@ Run the full default development pipeline with:
 make
 ```
 
-This runs check, tests, and build in sequence. Run `make help` to list the available targets. You can also run individual steps:
+This runs check, tests, and build in sequence. 
+
+Run `make help` to list the available targets. 
+
+You can also run individual steps:
 
 ```sh
 make check
@@ -182,15 +186,21 @@ make lint
 make build
 ```
 
-Lint settings live in `blood-lint.json`. Tests should use the HTML files in `tests/fixtures/` so they can run offline. `make clean` removes the built `./clip` binary.
+Lint settings live in `blood-lint.json`. 
+
+Tests should use the HTML files in `tests/fixtures/` so they can run offline. 
+
+`make clean` removes the built `./clip` binary.
 
 To use this as a library from another Blood package:
 
 ```sh
-blood pkg add github:owner/bloody-web-clipper@v0.1.0
+blood pkg add github:talmago/bloody-web-clipper@v0.1.0
 ```
 
-Call `clip(url, ClipOptions.defaults())`. The caller must provide an HTTP client (live or stub), a clock, and an environment.
+Call `clip(url, ClipOptions.defaults())`. 
+
+The caller must provide an HTTP client (live or stub), a clock, and an environment.
 
 If you are a coding agent, start with [AGENTS.md](AGENTS.md) and [`.agents/skills/blood/SKILL.md`](.agents/skills/blood/SKILL.md).
 
