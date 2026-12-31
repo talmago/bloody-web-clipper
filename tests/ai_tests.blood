@@ -1,0 +1,82 @@
+namespace bloody_web_clipper
+
+test "flavor selection: explicit name, heuristic, openai default" {
+    assert select_flavor("anthropic", "https://api.deepseek.com") == "anthropic"
+    assert select_flavor("responses", "") == "responses"
+    assert select_flavor("", "https://api.deepseek.com") == "deepseek"
+    assert select_flavor("", "https://api.openai.com/v1") == "openai"
+    assert select_flavor("unknown", "") == "openai"
+    let cfg = cfg_for("anthropic", "claude-x", 256)
+    assert cfg.flavor == "anthropic"
+    assert url_for(cfg).contains("/v1/messages")
+}
+
+test "clip does not POST when AI is off" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><title>T</title><p>Hello</p></html>")
+        provide { std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let page = clip("https://example.org/article", ClipOptions.defaults())?
+            assert page.ai_text == ""
+            assert !page.body_markdown.contains("## AI")
+        }
+    }
+}
+
+test "openai-compatible completion is labeled and appended" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><title>T</title><p>Hello</p></html>")
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, "{\"choices\":[{\"message\":{\"content\":\"A short summary.\"}}]}")
+        provide { std.sys.Clock.Fixed, std.sys.Env.Fixed(std.sys.EnvMap.from([("OPENAI_API_KEY", "sk-test")])?) } {
+            let options = ClipOptions.defaults()
+            options.ai = true
+            options.ai_provider = "https://example.org"
+            options.ai_budget = 50000
+            let page = clip("https://example.org/article", options)?
+            assert page.ai_text.contains("A short summary.")
+            assert page.body_markdown.contains("## AI summary")
+            assert page.body_markdown.contains("Hello")
+            assert page.ai_usage == ""
+        }
+    }
+}
+
+test "flattens openai and anthropic usage objects" {
+    assert ai_usage_from_json("{\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":7,\"total_tokens\":18}}") == "prompt_tokens=11 completion_tokens=7 total_tokens=18"
+    assert ai_usage_from_json("{\"content\":[],\"usage\":{\"input_tokens\":4,\"output_tokens\":9}}") == "input_tokens=4 output_tokens=9"
+    assert ai_usage_from_json("{\"choices\":[]}") == ""
+}
+
+test "openai completion records usage on the page" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><title>T</title><p>Hello</p></html>")
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, "{\"choices\":[{\"message\":{\"content\":\"A short summary.\"}}],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":7,\"total_tokens\":18}}")
+        provide { std.sys.Clock.Fixed, std.sys.Env.Fixed(std.sys.EnvMap.from([("OPENAI_API_KEY", "sk-test")])?) } {
+            let options = ClipOptions.defaults()
+            options.ai = true
+            options.ai_provider = "https://example.org"
+            options.ai_budget = 50000
+            let page = clip("https://example.org/article", options)?
+            assert page.ai_usage.contains("prompt_tokens=11")
+            assert page.ai_usage.contains("total_tokens=18")
+        }
+    }
+}
+
+test "metadata task does not overwrite an existing description" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><head><title>T</title><meta name=\"description\" content=\"Keep me\"></head><body><p>Hello</p></html>")
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, "{\"choices\":[{\"message\":{\"content\":\"A model guess.\"}}]}")
+        provide { std.sys.Clock.Fixed, std.sys.Env.Fixed(std.sys.EnvMap.from([("OPENAI_API_KEY", "sk-test")])?) } {
+            let options = ClipOptions.defaults()
+            options.ai = true
+            options.ai_task = "metadata"
+            options.ai_output = "frontmatter"
+            options.ai_provider = "https://example.org"
+            options.ai_budget = 50000
+            let page = clip("https://example.org/article", options)?
+            assert page.description == "Keep me"
+            assert page.ai_text.contains("A model guess.")
+            assert !page.body_markdown.contains("## AI")
+        }
+    }
+}

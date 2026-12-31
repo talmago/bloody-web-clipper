@@ -1,0 +1,175 @@
+namespace bloody_web_clipper
+
+test "clip maps a challenge interstitial to AccessDenied" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><title>Just a moment...</title><script>window._cf_chl_opt={cZone:'www.zerohedge.com'}</script></html>")
+        provide { std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let result = try clip("https://example.org/article", ClipOptions.defaults())
+            assert result is .Err(.AccessDenied)
+        }
+    }
+}
+
+test "clip returns a page from stubbed HTML" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><title>Fixture Article</title><p>Hello</p></html>")
+        provide { std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let page = clip("https://example.org/article", ClipOptions.defaults())?
+            assert page.title == "Fixture Article"
+            assert page.source_url == "https://example.org/article"
+            assert page.final_url.contains("example.org")
+            assert page.body_markdown.contains("Hello")
+        }
+    }
+}
+
+test "a supplied selection succeeds when the fetched page cannot be article extracted" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><head><title>Source title</title></head><body><script>window._cf_chl_opt={cZone:'example.org'}</script></body></html>")
+        provide { std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let options = ClipOptions.defaults()
+            options.selection = "<article><h1>Selected title</h1><p>Selected text.</p></article>"
+            options.content = "selection"
+            let page = clip("https://example.org/article", options)?
+            assert page.source_url == "https://example.org/article"
+            assert page.title == "Source title"
+            assert page.content_type == "selection"
+            assert page.body_markdown.contains("Selected text.")
+            assert !page.body_markdown.contains("cf_chl_opt")
+        }
+    }
+}
+
+test "fetch-linked-pages appends titles and skips failures" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/more", 200u16, "<html><title>More Page</title><p>Extra</p></html>")
+        http.ClientStubCtrl.on_get("/missing", 404u16, "nope")
+        provide { std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let options = ClipOptions.defaults()
+            options.fetch_linked_pages = true
+            let page = Page {
+                title: "T",
+                source_url: "https://example.org/article",
+                final_url: "https://example.org/article",
+                canonical_url: "",
+                description: "",
+                language: "",
+                publisher: "",
+                authors: [],
+                published_at: "",
+                modified_at: "",
+                clipped_at: "1970-01-01T00:00:00Z",
+                content_type: "article",
+                body_markdown: "See inside.",
+                schema_type: "",
+                image_urls: [],
+                audio_urls: [],
+                article_links: ["https://example.org/more", "https://example.org/missing"],
+                assets: [],
+                ai_text: "",
+                ai_task: "",
+                ai_usage: "",
+                raw_html: "",
+                fetch_content_type: "",
+                extraction_notes: "",
+            }
+            let page = fetch_linked_pages(move page, options)?
+            assert page.body_markdown.contains("## Linked pages")
+            assert page.body_markdown.contains("More Page")
+            assert page.body_markdown.contains("https://example.org/more")
+            assert !page.body_markdown.contains("https://example.org/missing")
+        }
+    }
+}
+
+test "clip fetch-linked-pages uses article hrefs" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><article><p>See <a href=\"https://example.org/more\">inside</a>.</p></article></html>")
+        http.ClientStubCtrl.on_get("/more", 200u16, "<html><title>More Page</title><p>Extra</p></html>")
+        provide { std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let options = ClipOptions.defaults()
+            options.fetch_linked_pages = true
+            let page = clip("https://example.org/article", options)?
+            assert page.body_markdown.contains("## Linked pages")
+            assert page.body_markdown.contains("More Page")
+        }
+    }
+}
+
+test "audio download rewrites a stubbed asset path" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><article><p>Hi</p><audio src=\"/clip.mp3\"></audio></article></html>")
+        let headers = http.ClientHeaders.new()
+        headers.set("Content-Type", "audio/mpeg")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(
+            http.Method.Get,
+            http.StubMatch.Exact { path: "/clip.mp3" },
+            200u16,
+            move headers,
+            std.bytes.of_str("ID3fake"),
+        ))
+        provide { std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let options = ClipOptions.defaults()
+            options.audio = "download"
+            let page = clip("https://example.org/article", options)?
+            assert page.assets.len() == 1
+            assert page.body_markdown.contains("assets/audio-001")
+            assert !page.body_markdown.contains("https://example.org/clip.mp3")
+        }
+    }
+}
+
+test "audio download skips an unexpected response content type" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><article><audio src=\"/clip.mp3\"></audio></article></html>")
+        let headers = http.ClientHeaders.new()
+        headers.set("Content-Type", "text/html")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(
+            http.Method.Get,
+            http.StubMatch.Exact { path: "/clip.mp3" },
+            200u16,
+            move headers,
+            std.bytes.of_str("not audio"),
+        ))
+        provide { std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let options = ClipOptions.defaults()
+            options.audio = "download"
+            let page = clip("https://example.org/article", options)?
+            assert page.assets.len() == 0
+            assert page.body_markdown.contains("https://example.org/clip.mp3")
+        }
+    }
+}
+
+test "image download skips an unexpected response content type" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><article><img src=\"/pixel.png\"></article></html>")
+        let headers = http.ClientHeaders.new()
+        headers.set("Content-Type", "application/json")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(
+            http.Method.Get,
+            http.StubMatch.Exact { path: "/pixel.png" },
+            200u16,
+            move headers,
+            std.bytes.of_str("{}"),
+        ))
+        provide { std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let options = ClipOptions.defaults()
+            options.images = "download"
+            let page = clip("https://example.org/article", options)?
+            assert page.assets.len() == 0
+            assert page.body_markdown.contains("https://example.org/pixel.png")
+        }
+    }
+}
+
+test "clip rejects a non-markdown format" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        provide { std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let options = ClipOptions.defaults()
+            options.format = "html"
+            let result = try clip("https://example.org/article", options)
+            assert result is .Err(.ExtractionFailed)
+        }
+    }
+}

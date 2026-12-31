@@ -1,0 +1,248 @@
+namespace bloody_web_clipper
+
+// Byte-level HTML tag scanning and attribute access used by extraction. Not an HTML5 parser.
+
+priv fn is_ident_start(b: u8) -> bool {
+    std.text.is_ascii_alpha(b) || b == 95 || b == 45
+}
+
+priv fn is_ident(b: u8) -> bool {
+    is_ident_start(b) || std.text.is_ascii_digit(b)
+}
+
+const TAG_OTHER: u8 = 0
+const TAG_COMMENT: u8 = 1
+const TAG_SCRIPT: u8 = 2
+const TAG_STYLE: u8 = 3
+const TAG_NOSCRIPT: u8 = 4
+const TAG_TITLE: u8 = 5
+const TAG_P: u8 = 6
+const TAG_LI: u8 = 7
+const TAG_BR: u8 = 8
+const TAG_H1: u8 = 9
+const TAG_H2: u8 = 10
+const TAG_H3: u8 = 11
+const TAG_H4: u8 = 12
+const TAG_H5: u8 = 13
+const TAG_H6: u8 = 14
+const TAG_META: u8 = 15
+const TAG_LINK: u8 = 16
+const TAG_HTML: u8 = 17
+const TAG_HEAD: u8 = 18
+const TAG_A: u8 = 19
+const TAG_BLOCKQUOTE: u8 = 20
+const TAG_PRE: u8 = 21
+const TAG_CODE: u8 = 22
+const TAG_EM: u8 = 23
+const TAG_STRONG: u8 = 24
+const TAG_I: u8 = 25
+const TAG_B: u8 = 26
+const TAG_ARTICLE: u8 = 27
+const TAG_MAIN: u8 = 28
+const TAG_NAV: u8 = 29
+const TAG_HEADER: u8 = 30
+const TAG_FOOTER: u8 = 31
+const TAG_ASIDE: u8 = 32
+const TAG_FORM: u8 = 33
+const TAG_IMG: u8 = 34
+const TAG_FIGURE: u8 = 35
+const TAG_FIGCAPTION: u8 = 36
+const TAG_PICTURE: u8 = 37
+const TAG_SOURCE: u8 = 38
+const TAG_VIDEO: u8 = 39
+const TAG_AUDIO: u8 = 40
+const TAG_IFRAME: u8 = 41
+const TAG_TABLE: u8 = 42
+const TAG_TR: u8 = 43
+const TAG_TD: u8 = 44
+const TAG_TH: u8 = 45
+
+@derive(Copy)
+priv struct Tag {
+    kind: u8,
+    closing: bool,
+    void: bool,
+    next: u64,
+    name_start: u64,
+    name_end: u64,
+    attrs_at: u64,
+    attrs_end: u64,
+}
+
+priv fn read_tag(html: str, at: u64) -> Tag {
+    let n = html.len()
+    if at + 3 < n && html.byte(at + 1) == 33 && html.byte(at + 2) == 45 && html.byte(at + 3) == 45 {
+        let i: u64 = at + 4
+        while (i + 2 < n) {
+            if html.byte(i) == 45 && html.byte(i + 1) == 45 && html.byte(i + 2) == 62 {
+                return Tag { kind: TAG_COMMENT, closing: true, void: true, next: i + 3, name_start: at, name_end: at, attrs_at: at, attrs_end: at }
+            }
+            i += 1
+        }
+        return Tag { kind: TAG_COMMENT, closing: true, void: true, next: n, name_start: at, name_end: at, attrs_at: at, attrs_end: at }
+    }
+    let i: u64 = at + 1
+    let closing = false
+    if i < n && html.byte(i) == 47 {
+        closing = true
+        i += 1
+    }
+    let name_start = i
+    while (i < n) {
+        let b = html.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 || b == 47 || b == 62 { break }
+        i += 1
+    }
+    let name_end = i
+    let kind = tag_kind(html, name_start, name_end)
+    let attrs_at = i
+    let slash = false
+    while (i < n && html.byte(i) != 62) {
+        if html.byte(i) == 34 || html.byte(i) == 39 {
+            let q = html.byte(i)
+            i += 1
+            while (i < n && html.byte(i) != q) { i += 1 }
+            if i < n { i += 1 }
+            continue
+        }
+        if html.byte(i) == 47 { slash = true }
+        i += 1
+    }
+    let attrs_end = i
+    let next = if i < n { i + 1 } else { n }
+    let void = closing || slash || is_void(kind)
+    Tag { kind: kind, closing: closing, void: void, next: next, name_start: name_start, name_end: name_end, attrs_at: attrs_at, attrs_end: attrs_end }
+}
+
+priv fn is_void(kind: u8) -> bool {
+    kind == TAG_BR || kind == TAG_META || kind == TAG_LINK || kind == TAG_IMG || kind == TAG_SOURCE
+}
+
+priv fn tag_kind(html: str, start: u64, end: u64) -> u8 {
+    let n = end - start
+    if n == 1 && lower_at(html, start, 0) == 112 { return TAG_P }
+    if n == 1 && lower_at(html, start, 0) == 97 { return TAG_A }
+    if n == 1 && lower_at(html, start, 0) == 105 { return TAG_I }
+    if n == 1 && lower_at(html, start, 0) == 98 { return TAG_B }
+    if n == 2 && lower_at(html, start, 0) == 108 && lower_at(html, start, 1) == 105 { return TAG_LI }
+    if n == 2 && lower_at(html, start, 0) == 98 && lower_at(html, start, 1) == 114 { return TAG_BR }
+    if n == 2 && lower_at(html, start, 0) == 101 && lower_at(html, start, 1) == 109 { return TAG_EM }
+    if n == 2 && lower_at(html, start, 0) == 116 && lower_at(html, start, 1) == 100 { return TAG_TD }
+    if n == 2 && lower_at(html, start, 0) == 116 && lower_at(html, start, 1) == 104 { return TAG_TH }
+    if n == 2 && lower_at(html, start, 0) == 116 && lower_at(html, start, 1) == 114 { return TAG_TR }
+    if n == 2 && lower_at(html, start, 0) == 104 {
+        let d = lower_at(html, start, 1)
+        if d >= 49 && d <= 54 { return TAG_H1 + (d - 49) }
+    }
+    if n == 3 && eq_lower(html, start, "pre") { return TAG_PRE }
+    if n == 3 && eq_lower(html, start, "img") { return TAG_IMG }
+    if n == 4 && eq_lower(html, start, "html") { return TAG_HTML }
+    if n == 4 && eq_lower(html, start, "head") { return TAG_HEAD }
+    if n == 4 && eq_lower(html, start, "meta") { return TAG_META }
+    if n == 4 && eq_lower(html, start, "link") { return TAG_LINK }
+    if n == 4 && eq_lower(html, start, "code") { return TAG_CODE }
+    if n == 4 && eq_lower(html, start, "main") { return TAG_MAIN }
+    if n == 4 && eq_lower(html, start, "nav") { return TAG_NAV }
+    if n == 4 && eq_lower(html, start, "form") { return TAG_FORM }
+    if n == 5 && eq_lower(html, start, "title") { return TAG_TITLE }
+    if n == 5 && eq_lower(html, start, "style") { return TAG_STYLE }
+    if n == 5 && eq_lower(html, start, "aside") { return TAG_ASIDE }
+    if n == 5 && eq_lower(html, start, "table") { return TAG_TABLE }
+    if n == 5 && eq_lower(html, start, "video") { return TAG_VIDEO }
+    if n == 5 && eq_lower(html, start, "audio") { return TAG_AUDIO }
+    if n == 6 && eq_lower(html, start, "script") { return TAG_SCRIPT }
+    if n == 6 && eq_lower(html, start, "header") { return TAG_HEADER }
+    if n == 6 && eq_lower(html, start, "footer") { return TAG_FOOTER }
+    if n == 6 && eq_lower(html, start, "strong") { return TAG_STRONG }
+    if n == 6 && eq_lower(html, start, "figure") { return TAG_FIGURE }
+    if n == 6 && eq_lower(html, start, "source") { return TAG_SOURCE }
+    if n == 6 && eq_lower(html, start, "iframe") { return TAG_IFRAME }
+    if n == 7 && eq_lower(html, start, "article") { return TAG_ARTICLE }
+    if n == 7 && eq_lower(html, start, "picture") { return TAG_PICTURE }
+    if n == 8 && eq_lower(html, start, "noscript") { return TAG_NOSCRIPT }
+    if n == 10 && eq_lower(html, start, "blockquote") { return TAG_BLOCKQUOTE }
+    if n == 10 && eq_lower(html, start, "figcaption") { return TAG_FIGCAPTION }
+    TAG_OTHER
+}
+
+priv fn lower_at(html: str, start: u64, off: u64) -> u8 {
+    std.text.ascii_lower(html.byte(start + off))
+}
+
+priv fn eq_lower(html: str, start: u64, want: str) -> bool {
+    let i: u64 = 0
+    while (i < want.len()) {
+        if lower_at(html, start, i) != want.byte(i) { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn tag_name(doc: str, tag: Tag) -> str {
+    if tag.name_end <= tag.name_start { return "" }
+    std.text.ascii_lower_str(doc[tag.name_start..tag.name_end].clone())
+}
+
+priv fn attr(doc: str, tag: Tag, name: str) -> str {
+    let found = find_attr(doc, tag, name)
+    let .Some(value) = found else { return "" }
+    html.decode_entities(value)
+}
+
+priv fn has_attr(doc: str, tag: Tag, name: str) -> bool {
+    find_attr(doc, tag, name) is .Some(_)
+}
+
+priv fn find_attr(doc: str, tag: Tag, name: str) -> Option<str> {
+    let i = tag.attrs_at
+    let end = tag.attrs_end
+    while (i < end) {
+        let b = doc.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 || b == 47 { i += 1; continue }
+        let ns = i
+        while (i < end) {
+            let c = doc.byte(i)
+            if c == 32 || c == 9 || c == 10 || c == 13 || c == 61 || c == 47 { break }
+            i += 1
+        }
+        let ne = i
+        while (i < end && (doc.byte(i) == 32 || doc.byte(i) == 9)) { i += 1 }
+        let val = ""
+        if i < end && doc.byte(i) == 61 {
+            i += 1
+            while (i < end && (doc.byte(i) == 32 || doc.byte(i) == 9)) { i += 1 }
+            if i < end && (doc.byte(i) == 34 || doc.byte(i) == 39) {
+                let q = doc.byte(i)
+                i += 1
+                let vs = i
+                while (i < end && doc.byte(i) != q) { i += 1 }
+                val = doc[vs..i].clone()
+                if i < end { i += 1 }
+            } else {
+                let vs = i
+                while (i < end) {
+                    let c = doc.byte(i)
+                    if c == 32 || c == 9 || c == 10 || c == 13 || c == 47 { break }
+                    i += 1
+                }
+                val = doc[vs..i].clone()
+            }
+        }
+        if ne > ns && ne - ns == name.len() && eq_lower(doc, ns, name) {
+            return Option.Some(val)
+        }
+    }
+    Option.None
+}
+
+priv fn token_has(list: str, want: str) -> bool {
+    if want.is_empty() { return false }
+    let i: u64 = 0
+    while (i < list.len()) {
+        while (i < list.len() && (list.byte(i) == 32 || list.byte(i) == 9 || list.byte(i) == 10 || list.byte(i) == 13)) { i += 1 }
+        let start = i
+        while (i < list.len() && list.byte(i) != 32 && list.byte(i) != 9 && list.byte(i) != 10 && list.byte(i) != 13) { i += 1 }
+        if i > start && std.text.eq_ignore_ascii_case(list[start..i].clone(), want) { return true }
+    }
+    false
+}

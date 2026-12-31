@@ -1,0 +1,88 @@
+namespace bloody_web_clipper
+
+// Table rendering helpers used by Markdown content conversion.
+
+// HTML table rendering as GitHub-flavored Markdown pipes, with an HTML fallback for messy cells.
+
+priv fn cell_needs_html(cell: str) -> bool {
+    cell.contains("|") || cell.contains("\n")
+}
+
+priv fn rows_need_html(rows: Vec<Vec<str>>) -> bool {
+    for row in rows {
+        for cell in row {
+            if cell_needs_html(cell) { return true }
+        }
+    }
+    false
+}
+
+priv fn escape_cell(cell: str) -> str {
+    cell.replace("|", "\\|").replace("\n", " ").trim()
+}
+
+/// Render a table as Markdown pipes or an HTML fallback.
+/// Render table rows as Markdown pipes or an accessible HTML fallback.
+pub fn render_table(rows: Vec<Vec<str>>, format: str) -> str {
+    if rows.len() == 0 { return "" }
+    if format == "html" || rows_need_html(rows) && format != "markdown" {
+        return html_table(rows)
+    }
+    if rows_need_html(rows) && format == "markdown" {
+        return html_table(rows)
+    }
+    let out = std.text.Builder.new()
+    let width: u64 = 0
+    for row in rows {
+        if row.len() > width { width = row.len() }
+    }
+    if width == 0 { return "" }
+    let r: u64 = 0
+    while (r < rows.len()) {
+        out.push_byte(124)
+        let c: u64 = 0
+        while (c < width) {
+            out.push_byte(32)
+            if c < rows[r].len() { out.push_str(escape_cell(rows[r][c])) }
+            out.push_str(" |")
+            c += 1
+        }
+        out.push_byte(10)
+        if r == 0 {
+            out.push_byte(124)
+            let c: u64 = 0
+            while (c < width) {
+                out.push_str(" --- |")
+                c += 1
+            }
+            out.push_byte(10)
+        }
+        r += 1
+    }
+    out.finish().trim()
+}
+
+priv fn html_table(rows: Vec<Vec<str>>) -> str {
+    let out = std.text.Builder.new()
+    out.push_str("<table>\n")
+    let r: u64 = 0
+    while (r < rows.len()) {
+        out.push_str("<tr>")
+        let c: u64 = 0
+        while (c < rows[r].len()) {
+            let tag = if r == 0 { "th" } else { "td" }
+            out.push_str("<${tag}>")
+            out.push_str(html_escape(rows[r][c]))
+            out.push_str("</${tag}>")
+            c += 1
+        }
+        out.push_str("</tr>\n")
+        r += 1
+    }
+    out.push_str("</table>")
+    out.finish()
+}
+
+priv fn html_escape(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}

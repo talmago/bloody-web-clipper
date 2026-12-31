@@ -1,0 +1,38 @@
+# Blood compiler cache (local store for this checkout)
+.blood/
+.blood-db/
+
+# Native build products (`blood build`, `--emit`, Windows PE)
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.ilk
+*.map
+*.o
+*.obj
+*.a
+*.so
+*.so.*
+*.dylib
+*.dSYM/
+
+# Default `blood build` writes the package name. The CLI binary is `./clip`.
+/bloody_web_clipper
+/clip
+
+# Default clip output directory (`--output` defaults to `clips`)
+/clips/
+
+# Secrets (API keys for optional `--ai`)
+.env
+.env.*
+!.env.example
+
+# OS / editor
+.DS_Store
+._*
+*~
+*.swp
+*.swo

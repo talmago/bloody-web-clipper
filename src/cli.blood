@@ -1,0 +1,420 @@
+namespace bloody_web_clipper
+
+// Command-line parsing, option construction, dispatch, and diagnostics.
+
+// Command-line entry for the `clip` binary. Maps flags onto `ClipOptions` and writes Markdown.
+
+/// The arguments accepted by the clip command.
+@derive(cli.Command)
+pub struct Cli {
+    @cli.Command(positional: true, allow_hyphen_values: true, help: "URL to clip, or inspect followed by a URL. A literal -- ends options (GNU/Linux).")
+    url: Vec<str>,
+    @cli.Command(long: "output", value_name: "DIR", default: "clips", help: "Output directory (default: ./clips)")
+    output_dir: str,
+    @cli.Command(long: "stdout", help: "Write Markdown to standard output")
+    stdout: bool,
+    @cli.Command(long: "file", value_name: "FILE", default: "", help: "File of URLs, one per line")
+    urls_file: str,
+    @cli.Command(long: "filename", value_name: "TEMPLATE", default: "", help: "Filename pattern using {{vars}}")
+    filename_template: str,
+    @cli.Command(long: "template", value_name: "FILE", default: "", help: "Custom Markdown template file")
+    template_file: str,
+    @cli.Command(long: "template-vars", help: "List template variables and exit")
+    template_vars: bool,
+    @cli.Command(long: "overwrite", help: "Replace an existing clip")
+    overwrite: bool,
+    @cli.Command(long: "dry-run", help: "Show the write plan without writing files")
+    dry_run: bool,
+    @cli.Command(long: "verbose", help: "Print extra diagnostics")
+    verbose: bool,
+    @cli.Command(long: "quiet", help: "Suppress Wrote lines and AI notices")
+    quiet: bool,
+    @cli.Command(long: "format", value_name: "FORMAT", default: "markdown", help: "Output format (markdown only)")
+    format: str,
+    @cli.Command(long: "timeout", value_name: "MS", default: "20000", help: "HTTP timeout in milliseconds")
+    timeout_ms: str,
+    @cli.Command(long: "user-agent", value_name: "UA", default: "", help: "HTTP User-Agent")
+    user_agent: str,
+    @cli.Command(long: "content", value_name: "MODE", default: "article", help: "article, full-page, selection, or auto")
+    content: str,
+    @cli.Command(long: "selector", value_name: "CSS", default: "", help: "Explicit content root (tag, #id, .class, [attr=value])")
+    selector: str,
+    @cli.Command(long: "include-selector", value_name: "CSS", help: "Include matching elements; repeatable")
+    include_selectors: Vec<str>,
+    @cli.Command(long: "exclude-selector", value_name: "CSS", help: "Exclude matching elements; repeatable")
+    exclude_selectors: Vec<str>,
+    @cli.Command(long: "no-reader-mode", help: "Disable chrome stripping in article mode")
+    no_reader_mode: bool,
+    @cli.Command(long: "keep-comments", help: "Retain detectable comment sections")
+    keep_comments: bool,
+    @cli.Command(long: "keep-navigation", help: "Retain site navigation")
+    keep_navigation: bool,
+    @cli.Command(long: "links", value_name: "MODE", default: "inline", help: "inline, appendix, or none")
+    links: str,
+    @cli.Command(long: "link-targets", value_name: "MODE", default: "all", help: "all, external, internal, or none")
+    link_targets: str,
+    @cli.Command(long: "link-metadata", help: "Preserve available link title, rel, and type")
+    link_metadata: bool,
+    @cli.Command(long: "fetch-linked-pages", help: "Fetch allowed article links and append titles")
+    fetch_linked_pages: bool,
+    @cli.Command(long: "selection", value_name: "TEXT", default: "", help: "User-provided HTML or text selection")
+    selection: str,
+    @cli.Command(long: "selection-file", value_name: "FILE", default: "", help: "Read selection from a file")
+    selection_file: str,
+    @cli.Command(long: "images", value_name: "MODE", default: "reference", help: "reference, download, or none")
+    images: str,
+    @cli.Command(long: "videos", value_name: "MODE", default: "reference", help: "reference or none")
+    videos: str,
+    @cli.Command(long: "audio", value_name: "MODE", default: "reference", help: "reference, download, or none")
+    audio: str,
+    @cli.Command(long: "embeds", value_name: "MODE", default: "reference", help: "reference, placeholder, or none")
+    embeds: str,
+    @cli.Command(long: "no-image-alt", help: "Omit image alt text (alt is kept by default)")
+    no_image_alt: bool,
+    @cli.Command(long: "image-min-width", value_name: "PX", default: "0", help: "Ignore images with a smaller HTML width")
+    image_min_width: str,
+    @cli.Command(long: "media-dir", value_name: "NAME", default: "assets", help: "Assets directory name")
+    media_dir: str,
+    @cli.Command(long: "max-media-count", value_name: "N", default: "20", help: "Maximum downloaded media items")
+    max_media_count: str,
+    @cli.Command(long: "image-max-size", value_name: "BYTES", default: "2000000", help: "Maximum image download size")
+    image_max_size: str,
+    @cli.Command(long: "tables", value_name: "MODE", default: "preserve", help: "preserve or none")
+    tables: str,
+    @cli.Command(long: "table-format", value_name: "FORMAT", default: "markdown", help: "markdown or html")
+    table_format: str,
+    @cli.Command(long: "no-structured-data", help: "Skip JSON-LD / Schema.org (extracted by default)")
+    no_structured_data: bool,
+    @cli.Command(long: "no-meta-tags", help: "Skip HTML meta / Open Graph / Twitter tags")
+    no_meta_tags: bool,
+    @cli.Command(long: "microdata", help: "Fill empty fields from itemprop / RDFa property")
+    microdata: bool,
+    @cli.Command(long: "no-metadata", help: "Omit extra metadata from YAML")
+    no_metadata: bool,
+    @cli.Command(long: "frontmatter", value_name: "MODE", default: "yaml", help: "yaml or none")
+    frontmatter: str,
+    @cli.Command(long: "raw-html", value_name: "MODE", default: "none", help: "none or sidecar")
+    raw_html: str,
+    @cli.Command(long: "save-extraction-json", help: "Write a JSON sidecar of found fields")
+    save_extraction_json: bool,
+    @cli.Command(long: "source-snapshot", help: "Write source HTML plus URL notes")
+    source_snapshot: bool,
+    @cli.Command(long: "ai", help: "Enable optional AI (off by default)")
+    ai: bool,
+    @cli.Command(long: "ai-provider", value_name: "NAME", default: "", help: "openai, anthropic, deepseek, responses, or a base URL")
+    ai_provider: str,
+    @cli.Command(long: "ai-model", value_name: "MODEL", default: "", help: "Model name")
+    ai_model: str,
+    @cli.Command(long: "ai-task", value_name: "TASK", default: "summary", help: "summary, metadata, or extract")
+    ai_task: str,
+    @cli.Command(long: "ai-prompt", value_name: "FILE", default: "", help: "Prompt file")
+    ai_prompt_file: str,
+    @cli.Command(long: "ai-output", value_name: "PLACE", default: "append", help: "append, frontmatter, or sidecar")
+    ai_output: str,
+    @cli.Command(long: "ai-budget", value_name: "N", default: "2000", help: "Max prompt bytes / completion tokens")
+    ai_budget: str,
+}
+
+/// Build library options from parsed arguments, reading the optional template file.
+pub fn Cli.options(cli_args: Cli) -> ClipOptions needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let options = ClipOptions.defaults()
+    options.content = cli_args.content.clone()
+    options.selector = cli_args.selector.clone()
+    options.include_selectors = cli_args.include_selectors.clone()
+    options.exclude_selectors = cli_args.exclude_selectors.clone()
+    options.reader_mode = !cli_args.no_reader_mode
+    options.keep_comments = cli_args.keep_comments
+    options.keep_navigation = cli_args.keep_navigation
+    options.links = cli_args.links.clone()
+    options.link_targets = cli_args.link_targets.clone()
+    options.link_metadata = cli_args.link_metadata
+    options.fetch_linked_pages = cli_args.fetch_linked_pages
+    options.images = if cli_args.stdout && cli_args.images == "download" { "reference" } else { cli_args.images.clone() }
+    options.videos = cli_args.videos.clone()
+    options.audio = if cli_args.stdout && cli_args.audio == "download" { "reference" } else { cli_args.audio.clone() }
+    options.embeds = cli_args.embeds.clone()
+    options.image_alt = !cli_args.no_image_alt
+    options.image_min_width = std.num.parse_u64(cli_args.image_min_width)?
+    options.media_dir = cli_args.media_dir.clone()
+    options.max_media_count = std.num.parse_u64(cli_args.max_media_count)?
+    options.image_max_bytes = std.num.parse_u64(cli_args.image_max_size)?
+    options.tables = cli_args.tables.clone()
+    options.table_format = cli_args.table_format.clone()
+    options.structured_data = !cli_args.no_structured_data
+    options.meta_tags = !cli_args.no_meta_tags
+    options.microdata = cli_args.microdata
+    options.metadata = !cli_args.no_metadata
+    options.frontmatter = cli_args.frontmatter.clone()
+    options.format = cli_args.format.clone()
+    options.raw_html = cli_args.raw_html.clone()
+    options.save_extraction_json = cli_args.save_extraction_json
+    options.source_snapshot = cli_args.source_snapshot
+    options.timeout_ms = std.num.parse_u64(cli_args.timeout_ms)?
+    options.user_agent = cli_args.user_agent.clone()
+    options.filename_template = cli_args.filename_template.clone()
+    options.overwrite = cli_args.overwrite
+    options.ai = cli_args.ai
+    options.ai_provider = cli_args.ai_provider.clone()
+    options.ai_model = cli_args.ai_model.clone()
+    options.ai_task = cli_args.ai_task.clone()
+    options.ai_output = cli_args.ai_output.clone()
+    options.ai_budget = std.num.parse_u64(cli_args.ai_budget)?
+    if !cli_args.template_file.is_empty() {
+        options.markdown_template = std.sys.Fs.read_text(cli_args.template_file)?
+    }
+    if !cli_args.ai_prompt_file.is_empty() {
+        options.ai_prompt = std.sys.Fs.read_text(cli_args.ai_prompt_file)?
+    }
+    let selection = cli_args.selection.clone()
+    if !cli_args.selection_file.is_empty() {
+        selection = std.sys.Fs.read_text(cli_args.selection_file)?
+    }
+    options.selection = selection
+    if !options.selection.is_empty() && options.content == "article" { options.content = "selection" }
+    options
+}
+
+/// Run parsed clip or inspect requests and report results to stdout/stderr.
+pub fn dispatch(cli_args: Cli) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, http.Client } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    if cli_args.template_vars {
+        std.sys.Stdio.write_out(template_var_names())?
+        return 0
+    }
+    let numeric_error = cli_numeric_error(cli_args)
+    if !numeric_error.is_empty() { return report_numeric_usage(numeric_error) }
+    let inspect = cli_args.url.len() > 0 && cli_args.url[0] == "inspect"
+    let urls = collect_urls(cli_args)?
+    if urls.len() == 0 {
+        return report_usage()
+    }
+    let options = cli_args.options()?
+    // Dry-run needs the fetched page to name the output, but must not trigger
+    // secondary requests or paid transformations while preparing that plan.
+    if cli_args.dry_run {
+        options.fetch_linked_pages = false
+        if options.images == "download" { options.images = "reference" }
+        if options.audio == "download" { options.audio = "reference" }
+        options.ai = false
+    }
+    let failed = false
+    let seen_paths: Vec<str> = []
+    let seen_urls: Vec<str> = []
+    for url in urls {
+        let code = clip_one(url, options.clone(), cli_args, inspect, mut seen_paths, mut seen_urls)
+        if code != 0 { failed = true }
+    }
+    if failed { 1 } else { 0 }
+}
+
+priv fn cli_numeric_error(args: Cli) -> str {
+    // Keep resource and timeout bounds explicit so typoed values fail before fetching.
+    let issue = numeric_option_error("--timeout", args.timeout_ms, 1, 600_000)
+    if !issue.is_empty() { return issue }
+    let issue = numeric_option_error("--image-min-width", args.image_min_width, 0, 100_000)
+    if !issue.is_empty() { return issue }
+    let issue = numeric_option_error("--image-max-size", args.image_max_size, 1, 2_000_000_000)
+    if !issue.is_empty() { return issue }
+    let issue = numeric_option_error("--max-media-count", args.max_media_count, 0, 1_000)
+    if !issue.is_empty() { return issue }
+    numeric_option_error("--ai-budget", args.ai_budget, 1, 1_000_000)
+}
+
+priv fn numeric_option_error(name: str, value: str, min: u64, max: u64) -> str {
+    let parsed = std.num.parse_u64(value) catch {
+        std.Malformed => return "${name} requires an unsigned integer; got '${value}'",
+        std.Overflow => return "${name} value '${value}' is too large",
+    }
+    if parsed < min || parsed > max { return "${name} must be between ${min} and ${max}; got ${parsed}" }
+    ""
+}
+
+priv fn report_numeric_usage(details: str) -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    std.sys.Stdio.eprintln(paint_err("error: invalid numeric option\ncode: Usage\ndetails: ${details}"))
+    2
+}
+
+priv fn collect_urls(cli_args: Cli) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let urls: Vec<str> = []
+    let skip_inspect = true
+    for u in cli_args.url {
+        if skip_inspect && urls.len() == 0 && u == "inspect" {
+            continue
+        }
+        skip_inspect = false
+        urls.push(u.clone())
+    }
+    if cli_args.urls_file.is_empty() { return urls }
+    let text = std.sys.Fs.read_text(cli_args.urls_file)?
+    for line in text.lines() {
+        let t = line.trim()
+        if t.is_empty() || t.starts_with("#") { continue }
+        urls.push(t)
+    }
+    urls
+}
+
+priv fn clip_one(url: str, move options: ClipOptions, cli_args: Cli, inspect: bool, mut seen_paths: Vec<str>, mut seen_urls: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env, http.Client } {
+    try {
+        if options.ai && !cli_args.quiet {
+            let model = if options.ai_model.is_empty() { "gpt-4o-mini" } else { options.ai_model.clone() }
+            let cfg = cfg_for(options.ai_provider, model, options.ai_budget)
+            std.sys.Stdio.eprintln("Sending title, URL, and extracted Markdown to ${cfg.base_url}. Original extracted content is kept. Usage and cost are billed by that provider.")
+        }
+        let page = clip(url, options.clone())?
+        if !cli_args.quiet && !page.ai_usage.is_empty() {
+            std.sys.Stdio.eprintln("AI usage: ${page.ai_usage}")
+        }
+        if cli_args.verbose && !cli_args.quiet {
+            if page.final_url != page.source_url {
+                std.sys.Stdio.eprintln("Redirected to ${page.final_url}")
+            }
+            if !page.extraction_notes.is_empty() {
+                std.sys.Stdio.eprintln(page.extraction_notes)
+            }
+        }
+        if inspect {
+            std.sys.Stdio.write_out(inspect_report(page))?
+            return 0
+        }
+        if !cli_args.stdout {
+            let destination = planned_output_path(page, cli_args.output_dir, options)
+            let i: u64 = 0
+            while i < seen_paths.len() {
+                if seen_paths[i] == destination {
+                    report_output_collision(url, seen_urls[i], destination)
+                    return 1
+                }
+                i += 1
+            }
+            seen_paths.push(destination)
+            seen_urls.push(url.clone())
+        }
+        if cli_args.dry_run {
+            std.sys.Stdio.write_out(clip_plan(page, cli_args.output_dir, options))?
+            return 0
+        }
+        if cli_args.stdout {
+            std.sys.Stdio.write_out(if options.markdown_template.is_empty() { render_with(page, options) } else { apply_template(options.markdown_template, page) })?
+            return 0
+        }
+        let written = write_clip(page, cli_args.output_dir, options)?
+        let .Some(path) = written else {
+            report_error(.Exists, url, "destination: ${planned_output_path(page, cli_args.output_dir, options)}; pass --overwrite or choose another output directory")
+            return 1
+        }
+        if !cli_args.quiet {
+            std.sys.Stdio.write_out(ok_line("Wrote ${path}"))?
+        }
+        0
+    } catch {
+        Error.InvalidUrl => report_error(.InvalidUrl, url, ""),
+        Error.UnsupportedScheme => report_error(.UnsupportedScheme, url, ""),
+        Error.CredentialsNotAllowed => report_error(.CredentialsNotAllowed, url, ""),
+        Error.UnsafeDestination => report_error(.UnsafeDestination, url, ""),
+        Error.NetworkError => report_error(.NetworkError, url, ""),
+        Error.TimedOut => report_error(.TimedOut, url, ""),
+        Error.ResponseTooLarge => report_error(.ResponseTooLarge, url, ""),
+        Error.UnsupportedContent => report_error(.UnsupportedContent, url, ""),
+        Error.AccessDenied => report_error(.AccessDenied, url, "the server denied this request; clip does not complete CAPTCHAs or bypass access controls"),
+        Error.NotFound => report_error(.NotFound, url, ""),
+        Error.PaywallOrLoginRequired => report_error(.PaywallOrLoginRequired, url, ""),
+        Error.InsufficientContent => report_error(.InsufficientContent, url, "no extractable article text; try --content full-page or --no-reader-mode"),
+        Error.ExtractionFailed => report_error(.ExtractionFailed, url, ""),
+        Error.Exists => report_error(.Exists, url, ""),
+        Error.AiFailed => report_error(.AiFailed, url, ""),
+        Error.AiBudgetExceeded => report_error(.AiBudgetExceeded, url, ""),
+        Error.Io { err } => report_error(.Io { err: err }, url, ""),
+        io => report_error(.Io { err: io }, url, ""),
+    }
+}
+
+priv fn report_output_collision(url: str, previous_url: str, destination: str) needs { std.sys.Stdio, std.sys.Env } {
+    let details = "destination: ${destination}\nconflicts with URL: ${previous_url}"
+    std.sys.Stdio.eprintln(paint_err("error: batch output collision\ncode: OutputCollision\nurl: ${url}\ndetails: ${details}"))
+}
+
+/// Format a recoverable error with its code, URL, and optional detail.
+pub fn format_cli_error(err: Error, url: str, details: str) -> str {
+    let out = std.text.Builder.new()
+    out.push_str("error: ")
+    out.push_str(error_message(err))
+    out.push_str("\ncode: ")
+    out.push_str(error_code(err))
+    if !url.is_empty() {
+        out.push_str("\nurl: ")
+        out.push_str(url)
+    }
+    match err {
+        .Io { err: io } => {
+            if !io.path.is_empty() && details.is_empty() {
+                out.push_str("\ndetails: ")
+                out.push_str(io.path)
+            }
+        },
+        _ => (),
+    }
+    if !details.is_empty() {
+        out.push_str("\ndetails: ")
+        out.push_str(details)
+    }
+    out.push_str("\n")
+    out.finish()
+}
+
+priv fn report_error(err: Error, url: str, details: str) -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    std.sys.Stdio.eprintln(paint_err(format_cli_error(err, url, details).trim()))
+    1
+}
+
+priv fn report_usage() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    std.sys.Stdio.eprintln(paint_err("error: expected a URL\ncode: Usage\ndetails: clip [OPTION]... [--] [URL]...\n       clip --file urls.txt [OPTION]..."))
+    2
+}
+
+priv fn ok_line(text: str) -> str needs { std.sys.Stdio, std.sys.Env } {
+    "${paint_ok(text)}\n"
+}
+
+priv fn paint_ok(text: str) -> str needs { std.sys.Stdio, std.sys.Env } {
+    paint(1, "32", text)
+}
+
+priv fn paint_err(text: str) -> str needs { std.sys.Stdio, std.sys.Env } {
+    paint(2, "31", text)
+}
+
+priv fn paint(fd: i32, code: str, text: str) -> str needs { std.sys.Stdio, std.sys.Env } {
+    if !color_enabled(fd) { return text.clone() }
+    let out = std.text.Builder.new()
+    out.push_byte(27)
+    out.push_str("[")
+    out.push_str(code)
+    out.push_str("m")
+    out.push_str(text)
+    out.push_byte(27)
+    out.push_str("[0m")
+    out.finish()
+}
+
+priv fn color_enabled(fd: i32) -> bool needs { std.sys.Stdio, std.sys.Env } {
+    if std.sys.Env.var("NO_COLOR") is .Some(v) && !v.is_empty() { return false }
+    if std.sys.Env.var("FORCE_COLOR") is .Some(v) && !v.is_empty() { return true }
+    std.sys.Stdio.is_tty(fd)
+}
+
+/// Parses arguments and runs a clip using Blood's HTTP client.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    try {
+        let parsed = cli.parse_versioned<Cli>("clip", "0.1.0", std.os.args())?
+        provide { tls.Unaudited } {
+            provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: false }) } {
+                dispatch(parsed)?
+            }
+        }
+    } catch {
+        std.sys.IoError { .. } => 1,
+        std.Malformed { .. } => 1,
+        std.Overflow { .. } => 1,
+        usage => cli.report(usage),
+    }
+}

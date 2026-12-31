@@ -1,0 +1,389 @@
+namespace bloody_web_clipper
+
+// Markdown, YAML frontmatter, diagnostics, and output-file rendering.
+
+// YAML frontmatter Markdown rendering and writing clips (and optional image assets) to disk.
+
+/// Render a page with default Markdown and YAML frontmatter settings.
+pub fn render(page: Page) -> str {
+    render_with(page, ClipOptions.defaults())
+}
+
+/// Render Markdown with the requested frontmatter and metadata settings.
+pub fn render_with(page: Page, options: ClipOptions) -> str {
+    let out = std.text.Builder.new()
+    if options.frontmatter != "none" {
+        out.push_str("---\n")
+        yaml_field(mut out, "title", page.title)
+        yaml_field(mut out, "source_url", page.source_url)
+        yaml_field(mut out, "final_url", page.final_url)
+        yaml_optional(mut out, "canonical_url", page.canonical_url)
+        yaml_field(mut out, "clipped_at", page.clipped_at)
+        yaml_field(mut out, "content_type", page.content_type)
+        if options.metadata {
+            yaml_optional(mut out, "description", page.description)
+            yaml_optional(mut out, "publisher", page.publisher)
+            if page.authors.len() > 0 {
+                out.push_str("author:\n")
+                for author in page.authors {
+                    out.push_str("  - ")
+                    out.push_str(yaml_quote(author))
+                    out.push_str("\n")
+                }
+            }
+            yaml_optional(mut out, "published_at", page.published_at)
+            yaml_optional(mut out, "modified_at", page.modified_at)
+            yaml_optional(mut out, "language", page.language)
+            yaml_optional(mut out, "schema_type", page.schema_type)
+            yaml_optional(mut out, "ai_task", page.ai_task)
+            yaml_optional(mut out, "ai_summary", page.ai_text)
+        }
+        out.push_str("---\n\n")
+    }
+    out.push_str(page.body_markdown)
+    if !page.body_markdown.ends_with("\n") { out.push_str("\n") }
+    out.finish()
+}
+
+/// Format extraction diagnostics without writing files.
+pub fn inspect_report(page: Page) -> str {
+    let out = std.text.Builder.new()
+    out.push_str("title: ")
+    out.push_str(page.title)
+    out.push_str("\nsource_url: ")
+    out.push_str(page.source_url)
+    out.push_str("\nfinal_url: ")
+    out.push_str(page.final_url)
+    out.push_str("\ncanonical_url: ")
+    out.push_str(page.canonical_url)
+    out.push_str("\nauthors: ")
+    out.push_str(std.text.join(page.authors, ", "))
+    out.push_str("\npublished_at: ")
+    out.push_str(page.published_at)
+    out.push_str("\nmodified_at: ")
+    out.push_str(page.modified_at)
+    out.push_str("\nlanguage: ")
+    out.push_str(page.language)
+    out.push_str("\ncontent_type: ")
+    out.push_str(page.content_type)
+    out.push_str("\nschema_type: ")
+    out.push_str(page.schema_type)
+    out.push_str("\nimages: ")
+    out.push_u64(page.image_urls.len())
+    out.push_str("\nlinks: ")
+    out.push_u64(page.article_links.len())
+    out.push_str("\nextraction_notes: ")
+    out.push_str(page.extraction_notes)
+    out.push_str("\n")
+    out.finish()
+}
+
+/// Describe planned output paths without creating them.
+pub fn clip_plan(page: Page, output_dir: str, options: ClipOptions) -> str {
+    let slug = filename_from_template(options.filename_template, page)
+    let bundled = page.assets.len() > 0
+    let md = planned_output_path(page, output_dir, options)
+    let out = std.text.Builder.new()
+    out.push_str("Would write: ")
+    out.push_str(md)
+    out.push_str("\ntitle: ")
+    out.push_str(page.title)
+    out.push_str("\nassets: ")
+    out.push_u64(page.assets.len())
+    out.push_str("\nsidecars:")
+    if options.raw_html == "sidecar" || options.source_snapshot {
+        out.push_str(" ")
+        out.push_str(if bundled { "${output_dir}/${slug}/article.html" } else { "${output_dir}/${slug}.html" })
+    }
+    if options.source_snapshot {
+        out.push_str(" ")
+        out.push_str(if bundled { "${output_dir}/${slug}/source.txt" } else { "${output_dir}/${slug}.source.txt" })
+    }
+    if options.save_extraction_json {
+        out.push_str(" ")
+        out.push_str(if bundled { "${output_dir}/${slug}/extract.json" } else { "${output_dir}/${slug}.extract.json" })
+    }
+    if options.ai && options.ai_output == "sidecar" && !page.ai_text.is_empty() {
+        out.push_str(" ")
+        out.push_str(if bundled { "${output_dir}/${slug}/ai.md" } else { "${output_dir}/${slug}.ai.md" })
+    }
+    out.push_str("\n")
+    out.finish()
+}
+
+/// Return the Markdown destination that writing or dry-run planning will use.
+pub fn planned_output_path(page: Page, output_dir: str, options: ClipOptions) -> str {
+    let slug = filename_from_template(options.filename_template, page)
+    if page.assets.len() > 0 { "${output_dir}/${slug}/article.md" } else { "${output_dir}/${slug}.md" }
+}
+
+/// Serialize normalized extraction data as JSON for an optional sidecar.
+pub fn extraction_json(page: Page) -> str {
+    let out = std.text.Builder.new()
+    out.push_str("{")
+    json_field(mut out, true, "title", page.title)
+    json_field(mut out, false, "source_url", page.source_url)
+    json_field(mut out, false, "final_url", page.final_url)
+    json_opt(mut out, "canonical_url", page.canonical_url)
+    json_opt(mut out, "description", page.description)
+    json_opt(mut out, "publisher", page.publisher)
+    json_opt(mut out, "published_at", page.published_at)
+    json_opt(mut out, "modified_at", page.modified_at)
+    json_opt(mut out, "clipped_at", page.clipped_at)
+    json_opt(mut out, "language", page.language)
+    json_opt(mut out, "content_type", page.content_type)
+    json_opt(mut out, "schema_type", page.schema_type)
+    json_opt(mut out, "extraction_notes", page.extraction_notes)
+    if page.authors.len() > 0 {
+        out.push_str(",\"author\":[")
+        let i: u64 = 0
+        for author in page.authors {
+            if i > 0 { out.push_str(",") }
+            out.push_str(json_quote(author))
+            i += 1
+        }
+        out.push_str("]")
+    }
+    out.push_str("}")
+    out.finish()
+}
+
+/// Create a filesystem-safe Markdown filename from a title.
+pub fn filename_for_title(title: str) -> str {
+    let name = std.text.Builder.new()
+    let pending_separator = false
+    let i: u64 = 0
+    while (i < title.len()) {
+        let byte = title.byte(i)
+        if std.text.is_ascii_alpha(byte) || std.text.is_ascii_digit(byte) {
+            if pending_separator && !name.is_empty() && name.len() < 80 { name.push_byte(45) }
+            pending_separator = false
+            if name.len() < 80 { name.push_byte(std.text.ascii_lower(byte)) }
+        } else { pending_separator = true }
+        i += 1
+    }
+    // A separator is only emitted before the next alphanumeric byte. This
+    // keeps punctuation at the end of a title out of the generated filename.
+    if name.is_empty() { "clip" } else { name.finish() }
+}
+
+/// Write a page using default options; return none when the target exists.
+pub fn write_page(page: Page, output_dir: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_clip(page, output_dir, ClipOptions.defaults())?
+}
+
+/// Write Markdown, assets, and requested sidecars as one staged output operation.
+pub fn write_clip(page: Page, output_dir: str, options: ClipOptions) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let slug = filename_from_template(options.filename_template, page)
+    let markdown = if options.markdown_template.is_empty() { render_with(page, options) } else { apply_template(options.markdown_template, page) }
+    let bundled = page.assets.len() > 0
+    let dir = "${output_dir}/${slug}"
+    let path = planned_output_path(page, output_dir, options)
+    // Validate all user-derived relative paths before creating any output.
+    if bundled {
+        if !safe_relative_path(options.media_dir) { return .None }
+        for asset in page.assets {
+            if !safe_relative_path(asset.rel_path) || !asset.rel_path.starts_with("${options.media_dir}/") { return .None }
+        }
+    }
+    let targets: Vec<str> = []
+    let staged: Vec<str> = []
+    if bundled {
+        targets.push(dir.clone())
+    } else {
+        targets.push(path.clone())
+        staged.push("${output_dir}/.${slug}.stage/article.md")
+        if options.ai && options.ai_output == "sidecar" && !page.ai_text.is_empty() {
+            targets.push("${output_dir}/${slug}.ai.md")
+            staged.push("${output_dir}/.${slug}.stage/ai.md")
+        }
+        if options.raw_html == "sidecar" || options.source_snapshot {
+            targets.push("${output_dir}/${slug}.html")
+            staged.push("${output_dir}/.${slug}.stage/article.html")
+        }
+        if options.source_snapshot {
+            targets.push("${output_dir}/${slug}.source.txt")
+            staged.push("${output_dir}/.${slug}.stage/source.txt")
+        }
+        if options.save_extraction_json {
+            targets.push("${output_dir}/${slug}.extract.json")
+            staged.push("${output_dir}/.${slug}.stage/extract.json")
+        }
+    }
+    // Preflight every destination before creating or replacing any output.
+    for target in targets {
+        if !options.overwrite && std.sys.Fs.exists(target)? { return .None }
+    }
+    std.sys.Fs.make_dir_all(output_dir)?
+    let stage_dir = "${output_dir}/.${slug}.stage"
+    if std.sys.Fs.exists(stage_dir)? { std.sys.Fs.remove_tree(stage_dir)? }
+    if bundled {
+        std.sys.Fs.make_dir_all("${stage_dir}/${options.media_dir}")?
+        for asset in page.assets { std.sys.Fs.write("${stage_dir}/${asset.rel_path}", asset.data)? }
+        std.sys.write_text("${stage_dir}/article.md", markdown)?
+    } else {
+        std.sys.Fs.make_dir_all(stage_dir)?
+        std.sys.write_text(staged[0], markdown)?
+        write_requested_sidecars(page, options, staged)?
+        let committed_all = commit_staged_files(staged, targets, stage_dir, options.overwrite)?
+        std.sys.Fs.remove_tree(stage_dir)?
+        if committed_all { return .Some(path) }
+        return .None
+    }
+    // Requested bundled sidecars live beside article.md inside the staged directory.
+    write_bundled_sidecars(page, options, stage_dir)?
+    let backup = "${output_dir}/.${slug}.backup"
+    if options.overwrite && std.sys.Fs.exists(dir)? {
+        if std.sys.Fs.exists(backup)? { std.sys.Fs.remove_tree(backup)? }
+        std.sys.Fs.rename(dir, backup)?
+        std.sys.Fs.rename(stage_dir, dir) catch {
+            e => { std.sys.Fs.rename(backup, dir)?; fail e },
+        }
+        std.sys.Fs.remove_tree(backup)?
+    } else {
+        std.sys.Fs.rename(stage_dir, dir)?
+    }
+    .Some(path)
+}
+
+priv fn write_requested_sidecars(page: Page, options: ClipOptions, staged: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let i: u64 = 1
+    if options.ai && options.ai_output == "sidecar" && !page.ai_text.is_empty() {
+        std.sys.write_text(staged[i], page.ai_text)?
+        i += 1
+    }
+    if options.raw_html == "sidecar" || options.source_snapshot {
+        std.sys.write_text(staged[i], page.raw_html)?
+        i += 1
+    }
+    if options.source_snapshot {
+        std.sys.write_text(staged[i], source_notes(page))?
+        i += 1
+    }
+    if options.save_extraction_json { std.sys.write_text(staged[i], extraction_json(page))? }
+}
+
+priv fn write_bundled_sidecars(page: Page, options: ClipOptions, stage: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if options.ai && options.ai_output == "sidecar" && !page.ai_text.is_empty() { std.sys.write_text("${stage}/ai.md", page.ai_text)? }
+    if options.raw_html == "sidecar" || options.source_snapshot { std.sys.write_text("${stage}/article.html", page.raw_html)? }
+    if options.source_snapshot { std.sys.write_text("${stage}/source.txt", source_notes(page))? }
+    if options.save_extraction_json { std.sys.write_text("${stage}/extract.json", extraction_json(page))? }
+}
+
+priv fn source_notes(page: Page) -> str {
+    "source_url: ${page.source_url}\nfinal_url: ${page.final_url}\ncontent_type: ${page.fetch_content_type}\n"
+}
+
+priv fn commit_staged_files(staged: Vec<str>, targets: Vec<str>, stage_dir: str, overwrite: bool) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let backups: Vec<str> = []
+    let committed: Vec<str> = []
+    let i: u64 = 0
+    while i < targets.len() {
+        let target = targets[i]
+        let backup = "${stage_dir}/.backup-${i}"
+        if std.sys.Fs.exists(target)? {
+            if !overwrite { rollback_files(targets, backups, committed)?; return false }
+            std.sys.Fs.rename(target, backup) catch {
+                e => { rollback_files(targets, backups, committed)?; fail e },
+            }
+            backups.push(backup)
+        } else { backups.push("") }
+        std.sys.Fs.rename(staged[i], target) catch {
+            e => { rollback_files(targets, backups, committed)?; fail e },
+        }
+        committed.push(target.clone())
+        i += 1
+    }
+    for backup in backups { if !backup.is_empty() { std.sys.Fs.remove(backup)? } }
+    true
+}
+
+priv fn rollback_files(targets: Vec<str>, backups: Vec<str>, committed: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for target in committed { std.sys.Fs.remove(target)? }
+    let i: u64 = 0
+    while i < backups.len() {
+        let backup = backups[i]
+        if !backup.is_empty() { std.sys.Fs.rename(backup, targets[i])? }
+        i += 1
+    }
+}
+
+priv fn safe_relative_path(path: str) -> bool {
+    if path.is_empty() || path.starts_with("/") || path.starts_with("\\") || path.contains("\\") || path.contains(":") { return false }
+    for part in path.split("/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+priv fn json_field(mut out: std.text.Builder, first: bool, key: str, value: str) {
+    if !first { out.push_str(",") }
+    out.push_str("\"")
+    out.push_str(key)
+    out.push_str("\":")
+    out.push_str(json_quote(value))
+}
+
+priv fn json_opt(mut out: std.text.Builder, key: str, value: str) {
+    if value.is_empty() { return }
+    json_field(mut out, false, key, value)
+}
+
+priv fn json_quote(value: str) -> str {
+    let quoted = std.text.Builder.new()
+    quoted.push_byte(34)
+    let at: u64 = 0
+    while (at < value.len()) {
+        let decoded = std.text.decode_char(value, at)
+        match decoded.c {
+            34 => quoted.push_str("\\\""),
+            92 => quoted.push_str("\\\\"),
+            10 => quoted.push_str("\\n"),
+            13 => quoted.push_str("\\r"),
+            9 => quoted.push_str("\\t"),
+            _ => { let _ = quoted.push_scalar(decoded.c) },
+        }
+        at += decoded.len
+    }
+    quoted.push_byte(34)
+    quoted.finish()
+}
+
+priv fn yaml_field(mut out: std.text.Builder, key: str, value: str) {
+    out.push_str(key)
+    out.push_str(": ")
+    out.push_str(yaml_quote(value))
+    out.push_str("\n")
+}
+
+priv fn yaml_optional(mut out: std.text.Builder, key: str, value: str) {
+    if value.is_empty() { return }
+    yaml_field(mut out, key, value)
+}
+
+priv fn yaml_quote(value: str) -> str {
+    let quoted = std.text.Builder.new()
+    quoted.push_byte(34)
+    let at: u64 = 0
+    while (at < value.len()) {
+        let decoded = std.text.decode_char(value, at)
+        let codepoint = decoded.c
+        match codepoint {
+            34 => quoted.push_str("\\\""),
+            92 => quoted.push_str("\\\\"),
+            8 => quoted.push_str("\\b"),
+            9 => quoted.push_str("\\t"),
+            10 => quoted.push_str("\\n"),
+            12 => quoted.push_str("\\f"),
+            13 => quoted.push_str("\\r"),
+            cp if cp < 32 || (cp >= 127 && cp <= 159) => {
+                quoted.push_str("\\u")
+                quoted.push_hex(codepoint.to_u64(), 4, .Upper)
+            },
+            _ => { let _ = quoted.push_scalar(codepoint) },
+        }
+        at += decoded.len
+    }
+    quoted.push_byte(34)
+    quoted.finish()
+}

@@ -1,0 +1,8 @@
+{
+  "allow": [
+    "needless_clone",
+    "clone_in_loop",
+    "unwired_export",
+    "empty_catch_swallow"
+  ]
+}

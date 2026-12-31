@@ -1,0 +1,272 @@
+namespace bloody_web_clipper
+
+priv fn fixture_article() -> str {
+    "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <title>Fixture Article</title>\n  <link rel=\"canonical\" href=\"/article\">\n  <meta name=\"description\" content=\"A fixture for clipping tests.\">\n  <meta property=\"og:title\" content=\"OG Fixture\">\n  <meta property=\"og:site_name\" content=\"Example\">\n  <meta name=\"author\" content=\"Ada Lovelace\">\n  <meta property=\"article:published_time\" content=\"2026-12-30T10:00:00Z\">\n  <script>window.track = true;</script>\n  <style>body { color: red; }</style>\n</head>\n<body>\n  <nav><p>Skip me</p></nav>\n  <article>\n    <h1>Fixture Article</h1>\n    <p>Hello &amp; welcome.</p>\n    <p>See <a href=\"/more\" title=\"More\">inside</a> and <a href=\"https://other.example/x\">away</a>.</p>\n    <blockquote><p>Quoted line.</p></blockquote>\n    <p>Use <code>clip</code> and <em>care</em> plus <strong>bold</strong>.</p>\n    <pre><code>fn main() {}</code></pre>\n    <ul>\n      <li>One</li>\n      <li>Two</li>\n    </ul>\n  </article>\n  <footer><p>Footer noise</p></footer>\n</body>\n</html>\n"
+}
+
+test "extracts title, headings, paragraphs, lists, and entities" {
+    provide { std.sys.Clock.Fixed } {
+        let html = "<html><head><title>Hello &amp; Co</title><script>bad()</script></head><body><h1>Hello</h1><p>One</p><p>Two</p><li>Item</li></body></html>"
+        let page = extract(html, "https://example.org/a", "https://example.org/a", ClipOptions.defaults())?
+        assert page.title == "Hello & Co"
+        assert page.source_url == "https://example.org/a"
+        assert page.body_markdown.contains("# Hello")
+        assert page.body_markdown.contains("One")
+        assert page.body_markdown.contains("Two")
+        assert page.body_markdown.contains("- Item")
+        assert !page.body_markdown.contains("bad()")
+    }
+}
+
+test "fails when the page has no article text" {
+    provide { std.sys.Clock.Fixed } {
+        let result = try extract("<html><title>Empty</title><script>x()</script></html>", "https://example.org", "https://example.org", ClipOptions.defaults())
+        assert result is .Err(.InsufficientContent)
+    }
+}
+
+test "treats a Cloudflare challenge page as access denied" {
+    provide { std.sys.Clock.Fixed } {
+        let html = "<html><head><title>Just a moment...</title></head><body><div class=\"main-wrapper\" role=\"main\"><script>window._cf_chl_opt={}</script></div></body></html>"
+        let result = try extract(html, "https://example.org", "https://example.org", ClipOptions.defaults())
+        assert result is .Err(.AccessDenied)
+        assert is_browser_challenge(html)
+    }
+}
+
+test "CSS comparison in head does not hide the article body" {
+    provide { std.sys.Clock.Fixed } {
+        let html = "<html><head><style>@media screen and (width<=1024px){.body{width:100%}}</style></head><body><main><article><p>Article after CSS.</p></article></main></body></html>"
+        let page = extract(html, "https://example.org/article", "https://example.org/article", ClipOptions.defaults())?
+        assert page.body_markdown.contains("Article after CSS.")
+    }
+}
+
+test "extracts the checked-in article fixture and strips chrome" {
+    provide { std.sys.Clock.Fixed } {
+        let document = fixture_article()
+        let page = extract(document, "https://example.org/article", "https://example.org/article", ClipOptions.defaults())?
+        assert page.title == "Fixture Article"
+        assert page.description == "A fixture for clipping tests."
+        assert page.canonical_url == "https://example.org/article"
+        assert page.publisher == "Example"
+        assert page.authors.len() == 1
+        assert page.authors[0] == "Ada Lovelace"
+        assert page.published_at == "2026-12-30T10:00:00Z"
+        assert page.language == "en"
+        assert page.body_markdown.contains("Hello & welcome")
+        assert page.body_markdown.contains("- One")
+        assert page.body_markdown.contains("> Quoted line.")
+        assert page.body_markdown.contains("`clip`")
+        assert page.body_markdown.contains("*care*")
+        assert page.body_markdown.contains("**bold**")
+        assert page.body_markdown.contains("```")
+        assert page.body_markdown.contains("fn main() {}")
+        assert page.body_markdown.contains("[inside](https://example.org/more)")
+        assert page.body_markdown.contains("[away](https://other.example/x)")
+        assert !page.body_markdown.contains("Skip me")
+        assert !page.body_markdown.contains("Footer noise")
+        assert !page.body_markdown.contains("window.track")
+        assert page.clipped_at == "1970-01-01T00:00:00Z"
+        assert page.content_type == "article"
+    }
+}
+
+test "full-page keeps navigation" {
+    provide { std.sys.Clock.Fixed } {
+        let document = fixture_article()
+        let options = ClipOptions.defaults()
+        options.content = "full-page"
+        let page = extract(document, "https://example.org/article", "https://example.org/article", options)?
+        assert page.body_markdown.contains("Skip me")
+        assert page.body_markdown.contains("Footer noise")
+        assert page.content_type == "full-page"
+    }
+}
+
+test "appendix and internal link targets" {
+    provide { std.sys.Clock.Fixed } {
+        let document = fixture_article()
+        let options = ClipOptions.defaults()
+        options.links = "appendix"
+        options.link_targets = "internal"
+        options.link_metadata = true
+        let page = extract(document, "https://example.org/article", "https://example.org/article", options)?
+        assert page.body_markdown.contains("[inside][1]")
+        assert page.body_markdown.contains("## Links")
+        assert page.body_markdown.contains("https://example.org/more")
+        assert page.body_markdown.contains("More")
+        assert !page.body_markdown.contains("other.example")
+        assert page.body_markdown.contains("away")
+    }
+}
+
+test "selector include and exclude" {
+    provide { std.sys.Clock.Fixed } {
+        let html = "<html><body><nav class=\"keep\"><p>Nav bit</p></nav><div id=\"main\"><p>Core</p><aside id=\"ads\"><p>Ad</p></aside></div></body></html>"
+        let options = ClipOptions.defaults()
+        options.selector = "#main"
+        options.include_selectors = [".keep"]
+        options.exclude_selectors = ["#ads"]
+        let page = extract(html, "https://example.org", "https://example.org", options)?
+        assert page.body_markdown.contains("Core")
+        assert page.body_markdown.contains("Nav bit")
+        assert !page.body_markdown.contains("Ad")
+    }
+}
+
+test "rejects unsupported selectors and selection mode" {
+    provide { std.sys.Clock.Fixed } {
+        let options = ClipOptions.defaults()
+        options.selector = "div > p"
+        let bad = try extract("<p>Hi</p>", "https://example.org", "https://example.org", options)
+        assert bad is .Err(.ExtractionFailed)
+        let sel = ClipOptions.defaults()
+        sel.content = "selection"
+        let skipped = try extract("<p>Hi</p>", "https://example.org", "https://example.org", sel)
+        assert skipped is .Err(.ExtractionFailed)
+    }
+}
+
+test "omits missing metadata and preserves submitted vs final URL" {
+    provide { std.sys.Clock.Fixed } {
+        let page = extract("<html><body><p>Hello</p></body></html>", "https://example.org/in", "https://example.org/out", ClipOptions.defaults())?
+        assert page.source_url == "https://example.org/in"
+        assert page.final_url == "https://example.org/out"
+        assert page.canonical_url == ""
+        assert page.description == ""
+        assert page.authors.len() == 0
+        let rendered = render(page)
+        assert !rendered.contains("canonical_url:")
+        assert !rendered.contains("description:")
+        assert rendered.contains("source_url: \"https://example.org/in\"")
+        assert rendered.contains("final_url: \"https://example.org/out\"")
+    }
+}
+
+test "emits image markdown, tables, and json-ld metadata" {
+    provide { std.sys.Clock.Fixed } {
+        let html = "<html><head><script type=\"application/ld+json\">{\"@type\":\"Article\",\"headline\":\"LD Title\",\"author\":{\"name\":\"Ada\"},\"datePublished\":\"2026-01-01\"}</script></head><body><article><p>Intro</p><figure><img src=\"/pic.png\" alt=\"Cat\"><figcaption>A cat</figcaption></figure><table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table><video src=\"/v.mp4\"></video></article></body></html>"
+        let page = extract(html, "https://example.org/a", "https://example.org/a", ClipOptions.defaults())?
+        assert page.title == "LD Title"
+        assert page.authors.len() == 1
+        assert page.authors[0] == "Ada"
+        assert page.published_at == "2026-01-01"
+        assert page.body_markdown.contains("pic.png")
+        assert page.body_markdown.contains("Cat")
+        assert page.body_markdown.contains("*A cat*")
+        assert page.body_markdown.contains("| A |")
+        assert page.body_markdown.contains("[video](https://example.org/v.mp4)")
+        assert page.image_urls.len() == 1
+    }
+}
+
+test "selection overlay replaces body but keeps page metadata" {
+    provide { std.sys.Clock.Fixed } {
+        let options = ClipOptions.defaults()
+        options.selection = "<p>Just this.</p>"
+        let page = extract("<html><head><title>Full</title></head><body><p>Whole page</p></body></html>", "https://example.org/a", "https://example.org/a", options)?
+        assert page.title == "Full"
+        assert page.body_markdown.contains("Just this.")
+        assert !page.body_markdown.contains("Whole page")
+        assert page.content_type == "selection"
+    }
+}
+
+test "does not drop an article wrapped in recommended" {
+    provide { std.sys.Clock.Fixed } {
+        let html = "<html><body><div class=\"recommended\"><article><p>Story body.</p></article></div></body></html>"
+        let page = extract(html, "https://example.org/a", "https://example.org/a", ClipOptions.defaults())?
+        assert page.body_markdown.contains("Story body.")
+    }
+}
+
+test "extracts zh-node-body and drops comment blocks" {
+    provide { std.sys.Clock.Fixed } {
+        let html = "<html><body><nav><p>Nav</p></nav><div class=\"_body_x zh-node-body\"><p>Clean article.</p></div><div id=\"comment-stream\" class=\"zh-comments-block\"><p>A comment</p></div></body></html>"
+        let page = extract(html, "https://example.org/a", "https://example.org/a", ClipOptions.defaults())?
+        assert page.body_markdown.contains("Clean article.")
+        assert !page.body_markdown.contains("Nav")
+        assert !page.body_markdown.contains("A comment")
+    }
+}
+
+test "selection overlay works when fetched HTML is empty and honors selector" {
+    provide { std.sys.Clock.Fixed } {
+        let options = ClipOptions.defaults()
+        options.selector = ".zh-node-body"
+        options.exclude_selectors = [".zh-comments-block"]
+        options.selection = "<div class=\"zh-node-body\"><p>Donroe doctrine.</p></div><div class=\"zh-comments-block\"><p>Noise</p></div>"
+        let html = "<html><head><title>Just a moment...</title></head><body><div role=\"main\"></div></body></html>"
+        let page = extract(html, "https://example.org/a", "https://example.org/a", options)?
+        assert page.body_markdown.contains("Donroe doctrine.")
+        assert !page.body_markdown.contains("Noise")
+        assert page.content_type == "selection"
+    }
+}
+
+test "skips images below image-min-width and keeps images without width" {
+    provide { std.sys.Clock.Fixed } {
+        let html = "<html><body><article><p>Hi</p><img src=\"/small.png\" width=\"10\" alt=\"s\"><img src=\"/ok.png\" width=\"800\" alt=\"o\"><img src=\"/plain.png\" alt=\"p\"></article></body></html>"
+        let options = ClipOptions.defaults()
+        options.image_min_width = 100
+        let page = extract(html, "https://example.org/a", "https://example.org/a", options)?
+        assert !page.body_markdown.contains("small.png")
+        assert page.body_markdown.contains("ok.png")
+        assert page.body_markdown.contains("plain.png")
+    }
+}
+
+test "embed placeholder is not a markdown link" {
+    provide { std.sys.Clock.Fixed } {
+        let html = "<html><body><article><p>Hi</p><iframe src=\"https://player.example/e\"></iframe></article></body></html>"
+        let options = ClipOptions.defaults()
+        options.embeds = "placeholder"
+        let page = extract(html, "https://example.org/a", "https://example.org/a", options)?
+        assert page.body_markdown.contains("[embed: https://player.example/e]")
+        assert !page.body_markdown.contains("[embed](")
+    }
+}
+
+test "microdata fills empty author" {
+    provide { std.sys.Clock.Fixed } {
+        let html = "<html><body><article><p>Hi</p><span itemprop=\"author\">Ada</span></article></body></html>"
+        let options = ClipOptions.defaults()
+        options.microdata = true
+        let page = extract(html, "https://example.org/a", "https://example.org/a", options)?
+        assert page.authors.len() == 1
+        assert page.authors[0] == "Ada"
+    }
+}
+
+test "no-metadata skips json-ld fill" {
+    provide { std.sys.Clock.Fixed } {
+        let html = "<html><head><script type=\"application/ld+json\">{\"@type\":\"Article\",\"headline\":\"LD Title\",\"author\":{\"name\":\"Ada\"}}</script></head><body><article><p>Intro</p></article></body></html>"
+        let options = ClipOptions.defaults()
+        options.metadata = false
+        let page = extract(html, "https://example.org/a", "https://example.org/a", options)?
+        assert page.authors.len() == 0
+        assert page.title != "LD Title"
+    }
+}
+
+test "records unique article links for fetch-linked-pages" {
+    provide { std.sys.Clock.Fixed } {
+        let html = "<html><article><p>See <a href=\"https://example.org/more\">inside</a>.</p></article></html>"
+        let page = extract(html, "https://example.org/a", "https://example.org/a", ClipOptions.defaults())?
+        assert page.article_links.len() == 1
+        assert page.article_links[0] == "https://example.org/more"
+    }
+}
+
+test "auto fallback records extraction notes" {
+    provide { std.sys.Clock.Fixed } {
+        let html = "<html><body><article></article><div><p>Full copy</p></div></body></html>"
+        let options = ClipOptions.defaults()
+        options.content = "auto"
+        let page = extract(html, "https://example.org/a", "https://example.org/a", options)?
+        assert page.content_type == "full-page"
+        assert page.extraction_notes.contains("full-page")
+        assert page.body_markdown.contains("Full copy")
+    }
+}

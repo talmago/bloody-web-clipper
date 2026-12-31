@@ -1,0 +1,133 @@
+namespace bloody_web_clipper
+
+// JSON-LD and Schema.org metadata extraction.
+
+// Best-effort JSON-LD / Schema.org metadata. Invalid JSON is ignored.
+
+/// Fill empty metadata fields from JSON-LD / Schema.org objects.
+pub fn apply_json_ld(
+    raw: str,
+    mut title: std.text.Builder,
+    mut description: std.text.Builder,
+    mut language: std.text.Builder,
+    mut publisher: std.text.Builder,
+    mut published_at: std.text.Builder,
+    mut modified_at: std.text.Builder,
+    mut authors: Vec<str>,
+    mut schema_type: std.text.Builder,
+) {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return }
+    let bytes = std.bytes.of_str(trimmed)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    apply_json_cursor(cur, mut title, mut description, mut language, mut publisher, mut published_at, mut modified_at, mut authors, mut schema_type) catch { std.json.Bad => () }
+}
+
+priv fn apply_json_cursor(
+    cur: std.json.Cursor,
+    mut title: std.text.Builder,
+    mut description: std.text.Builder,
+    mut language: std.text.Builder,
+    mut publisher: std.text.Builder,
+    mut published_at: std.text.Builder,
+    mut modified_at: std.text.Builder,
+    mut authors: Vec<str>,
+    mut schema_type: std.text.Builder,
+) fails { std.json.Bad } {
+    let kind = cur.kind()?
+    if kind is .Array {
+        let walk = cur
+        loop {
+            let .Some(elem) = walk.next_elem()? else { break }
+            apply_json_cursor(elem, mut title, mut description, mut language, mut publisher, mut published_at, mut modified_at, mut authors, mut schema_type)?
+        }
+        return
+    }
+    if !(kind is .Object) { return }
+    let graph = cur.opt_field("@graph")?
+    if graph is .Some(g) {
+        apply_json_cursor(g, mut title, mut description, mut language, mut publisher, mut published_at, mut modified_at, mut authors, mut schema_type)?
+    }
+    let ty = json_type_name(cur)?
+    if schema_type.is_empty() && !ty.is_empty() { schema_type.push_str(ty) }
+    take_json_str(cur, ["headline", "name"], mut title)?
+    take_json_str(cur, ["description"], mut description)?
+    take_json_str(cur, ["inLanguage"], mut language)?
+    take_json_str(cur, ["datePublished"], mut published_at)?
+    take_json_str(cur, ["dateModified"], mut modified_at)?
+    take_json_named(cur, "publisher", mut publisher)?
+    take_json_authors(cur, mut authors)?
+}
+
+priv fn json_type_name(cur: std.json.Cursor) -> str fails { std.json.Bad } {
+    let .Some(t) = cur.opt_field("@type")? else { return "" }
+    let k = t.kind()?
+    if k is .Str { return t.as_str()? }
+    if k is .Array {
+        let walk = t
+        let .Some(first) = walk.next_elem()? else { return "" }
+        return first.as_str()?
+    }
+    ""
+}
+
+priv fn take_json_str(cur: std.json.Cursor, keys: [str], mut dest: std.text.Builder) fails { std.json.Bad } {
+    if !dest.is_empty() { return }
+    for key in keys {
+        let .Some(field) = cur.opt_field(key)? else { continue }
+        let k = field.kind()?
+        if k is .Str {
+            let v = field.as_str()?.trim()
+            if !v.is_empty() { dest.push_str(v); return }
+        }
+        if k is .Object {
+            take_json_named_object(field, mut dest)?
+            if !dest.is_empty() { return }
+        }
+    }
+}
+
+priv fn take_json_named(cur: std.json.Cursor, key: str, mut dest: std.text.Builder) fails { std.json.Bad } {
+    if !dest.is_empty() { return }
+    let .Some(field) = cur.opt_field(key)? else { return }
+    let k = field.kind()?
+    if k is .Str {
+        let v = field.as_str()?.trim()
+        if !v.is_empty() { dest.push_str(v) }
+        return
+    }
+    if k is .Object { take_json_named_object(field, mut dest)? }
+}
+
+priv fn take_json_named_object(cur: std.json.Cursor, mut dest: std.text.Builder) fails { std.json.Bad } {
+    if !dest.is_empty() { return }
+    take_json_str(cur, ["name"], mut dest)?
+}
+
+priv fn take_json_authors(cur: std.json.Cursor, mut authors: Vec<str>) fails { std.json.Bad } {
+    let .Some(field) = cur.opt_field("author")? else { return }
+    push_author(field, mut authors)?
+}
+
+priv fn push_author(cur: std.json.Cursor, mut authors: Vec<str>) fails { std.json.Bad } {
+    let k = cur.kind()?
+    if k is .Str {
+        let v = cur.as_str()?.trim()
+        if !v.is_empty() { authors.push(v) }
+        return
+    }
+    if k is .Object {
+        let name = std.text.Builder.new()
+        take_json_str(cur, ["name"], mut name)?
+        let n = name.finish().trim()
+        if !n.is_empty() { authors.push(n) }
+        return
+    }
+    if k is .Array {
+        let walk = cur
+        loop {
+            let .Some(elem) = walk.next_elem()? else { break }
+            push_author(elem, mut authors)?
+        }
+    }
+}

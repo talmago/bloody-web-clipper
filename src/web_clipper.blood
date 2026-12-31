@@ -1,0 +1,231 @@
+namespace bloody_web_clipper
+
+// Public clipping API and orchestration for fetch, extraction, enrichment, and rendering.
+
+/// A page ready to render after fetching and extraction.
+pub struct Page {
+    pub title: str,
+    pub source_url: str,
+    pub final_url: str,
+    pub canonical_url: str,
+    pub description: str,
+    pub language: str,
+    pub publisher: str,
+    pub authors: Vec<str>,
+    pub published_at: str,
+    pub modified_at: str,
+    pub clipped_at: str,
+    pub content_type: str,
+    pub body_markdown: str,
+    pub schema_type: str,
+    pub image_urls: Vec<str>,
+    pub audio_urls: Vec<str>,
+    pub article_links: Vec<str>,
+    pub assets: Vec<Asset>,
+    pub ai_text: str,
+    pub ai_task: str,
+    pub ai_usage: str,
+    pub raw_html: str,
+    pub fetch_content_type: str,
+    pub extraction_notes: str,
+}
+
+/// Extraction, media, template, and optional AI options. Defaults match ARCHITECTURE.md §5.
+pub struct ClipOptions {
+    pub content: str,
+    pub selector: str,
+    pub include_selectors: Vec<str>,
+    pub exclude_selectors: Vec<str>,
+    pub reader_mode: bool,
+    pub keep_comments: bool,
+    pub keep_navigation: bool,
+    pub links: str,
+    pub link_targets: str,
+    pub link_metadata: bool,
+    pub fetch_linked_pages: bool,
+    pub images: str,
+    pub videos: str,
+    pub audio: str,
+    pub embeds: str,
+    pub image_alt: bool,
+    pub image_min_width: u64,
+    pub media_dir: str,
+    pub max_media_count: u64,
+    pub image_max_bytes: u64,
+    pub tables: str,
+    pub table_format: str,
+    pub structured_data: bool,
+    pub meta_tags: bool,
+    pub microdata: bool,
+    pub metadata: bool,
+    pub frontmatter: str,
+    pub format: str,
+    pub raw_html: str,
+    pub save_extraction_json: bool,
+    pub source_snapshot: bool,
+    pub timeout_ms: u64,
+    pub user_agent: str,
+    pub selection: str,
+    pub filename_template: str,
+    pub markdown_template: str,
+    pub overwrite: bool,
+    pub ai: bool,
+    pub ai_provider: str,
+    pub ai_model: str,
+    pub ai_task: str,
+    pub ai_prompt: str,
+    pub ai_output: str,
+    pub ai_budget: u64,
+}
+
+pub fn ClipOptions.defaults() -> ClipOptions {
+    ClipOptions {
+        content: "article",
+        selector: "",
+        include_selectors: [],
+        exclude_selectors: [],
+        reader_mode: true,
+        keep_comments: false,
+        keep_navigation: false,
+        links: "inline",
+        link_targets: "all",
+        link_metadata: false,
+        fetch_linked_pages: false,
+        images: "reference",
+        videos: "reference",
+        audio: "reference",
+        embeds: "reference",
+        image_alt: true,
+        image_min_width: 0,
+        media_dir: "assets",
+        max_media_count: 20,
+        image_max_bytes: 2_000_000,
+        tables: "preserve",
+        table_format: "markdown",
+        structured_data: true,
+        meta_tags: true,
+        microdata: false,
+        metadata: true,
+        frontmatter: "yaml",
+        format: "markdown",
+        raw_html: "none",
+        save_extraction_json: false,
+        source_snapshot: false,
+        timeout_ms: 20_000,
+        user_agent: "",
+        selection: "",
+        filename_template: "",
+        markdown_template: "",
+        overwrite: false,
+        ai: false,
+        ai_provider: "",
+        ai_model: "",
+        ai_task: "summary",
+        ai_prompt: "",
+        ai_output: "append",
+        ai_budget: 2000,
+    }
+}
+
+/// Recoverable clipping failures. Names follow ARCHITECTURE.md §8 where they apply.
+pub enum Error {
+    InvalidUrl,
+    UnsupportedScheme,
+    CredentialsNotAllowed,
+    UnsafeDestination,
+    NetworkError,
+    TimedOut,
+    ResponseTooLarge,
+    UnsupportedContent,
+    AccessDenied,
+    NotFound,
+    PaywallOrLoginRequired,
+    InsufficientContent,
+    ExtractionFailed,
+    Exists,
+    AiFailed,
+    AiBudgetExceeded,
+    Io { err: std.sys.IoError },
+}
+
+/// Machine-readable name for a recoverable clip error.
+pub fn error_code(err: Error) -> str {
+    match err {
+        .InvalidUrl => "InvalidUrl",
+        .UnsupportedScheme => "UnsupportedScheme",
+        .CredentialsNotAllowed => "CredentialsNotAllowed",
+        .UnsafeDestination => "UnsafeDestination",
+        .NetworkError => "NetworkError",
+        .TimedOut => "TimedOut",
+        .ResponseTooLarge => "ResponseTooLarge",
+        .UnsupportedContent => "UnsupportedContent",
+        .AccessDenied => "AccessDenied",
+        .NotFound => "NotFound",
+        .PaywallOrLoginRequired => "PaywallOrLoginRequired",
+        .InsufficientContent => "InsufficientContent",
+        .ExtractionFailed => "ExtractionFailed",
+        .Exists => "Exists",
+        .AiFailed => "AiFailed",
+        .AiBudgetExceeded => "AiBudgetExceeded",
+        .Io { .. } => "Io",
+    }
+}
+
+/// Short human-readable summary for a recoverable clip error.
+pub fn error_message(err: Error) -> str {
+    match err {
+        .InvalidUrl => "invalid URL",
+        .UnsupportedScheme => "only http and https URLs are supported",
+        .CredentialsNotAllowed => "URLs must not include credentials",
+        .UnsafeDestination => "refusing a non-public destination",
+        .NetworkError => "network error",
+        .TimedOut => "timed out",
+        .ResponseTooLarge => "response too large",
+        .UnsupportedContent => "unsupported content type",
+        .AccessDenied => "access denied",
+        .NotFound => "not found",
+        .PaywallOrLoginRequired => "paywall or login required",
+        .InsufficientContent => "insufficient content",
+        .ExtractionFailed => "extraction failed",
+        .Exists => "clip already exists",
+        .AiFailed => "AI request failed",
+        .AiBudgetExceeded => "AI prompt exceeded --ai-budget",
+        .Io { err: io } => io_kind_text(io.kind),
+    }
+}
+
+priv fn io_kind_text(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "I/O: not found",
+        .Denied => "I/O: permission denied",
+        .Exists => "I/O: already exists",
+        .NotDir => "I/O: not a directory",
+        .IsDir => "I/O: is a directory",
+        .Invalid => "I/O: invalid argument",
+        .Other { .. } => "I/O error",
+        .NotEmpty => "I/O: directory not empty",
+        .TimedOut => "I/O: timed out",
+        .BrokenPipe => "I/O: broken pipe",
+        .UnexpectedEof => "I/O: unexpected end of file",
+        .WouldBlock => "I/O: would block",
+        .NotPermitted => "I/O: operation not permitted",
+    }
+}
+
+/// Fetch, extract, and return a clip for `url`.
+pub fn clip(url: str, options: ClipOptions) -> Page needs { http.Client, std.sys.Clock, std.sys.Env } fails { Error } {
+    if options.format != "markdown" { fail .ExtractionFailed }
+    if options.frontmatter != "yaml" && options.frontmatter != "none" { fail .ExtractionFailed }
+    if options.raw_html != "none" && options.raw_html != "sidecar" { fail .ExtractionFailed }
+    let fetched = get_with(url, options)?
+    if is_browser_challenge(fetched.body) && options.selection.is_empty() { fail .AccessDenied }
+    finish_clip(extract(fetched.body, url, fetched.final_url, options)?, fetched.body, fetched.content_type, options)?
+}
+
+priv fn finish_clip(move page: Page, raw_html: str, content_type: str, options: ClipOptions) -> Page needs { http.Client, std.sys.Env } fails { Error } {
+    page.raw_html = raw_html.clone()
+    page.fetch_content_type = content_type.clone()
+    let linked = fetch_linked_pages(move page, options)?
+    let localized = localize_images(move linked, options)?
+    apply_ai(move localized, options)?
+}

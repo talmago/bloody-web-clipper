@@ -1,0 +1,62 @@
+namespace bloody_web_clipper
+
+// Non-executable template substitution and safe filename generation.
+
+// `{{var}}` substitution for custom Markdown templates and filenames.
+
+/// Return the supported `{{var}}` names, one per line.
+pub fn template_var_names() -> str {
+    "title\nsource_url\nfinal_url\ncanonical_url\ndescription\npublisher\nauthor\npublished_at\nmodified_at\nclipped_at\nlanguage\ncontent_type\nbody\n"
+}
+
+/// Substitute page values into a non-executable template.
+pub fn apply_template(tpl: str, page: Page) -> str {
+    substitute(tpl, page)
+}
+
+/// Substitute and sanitize a filename template for filesystem output.
+pub fn filename_from_template(tpl: str, page: Page) -> str {
+    let raw = if tpl.is_empty() { page.title.clone() } else { substitute(tpl, page) }
+    filename_for_title(raw)
+}
+
+priv fn var_value(page: Page, name: str) -> str {
+    match name {
+        "title" => page.title.clone(),
+        "source_url" => page.source_url.clone(),
+        "final_url" => page.final_url.clone(),
+        "canonical_url" => page.canonical_url.clone(),
+        "description" => page.description.clone(),
+        "publisher" => page.publisher.clone(),
+        "author" => std.text.join(page.authors, ", "),
+        "published_at" => page.published_at.clone(),
+        "modified_at" => page.modified_at.clone(),
+        "clipped_at" => page.clipped_at.clone(),
+        "language" => page.language.clone(),
+        "content_type" => page.content_type.clone(),
+        "body" => page.body_markdown.clone(),
+        _ => "",
+    }
+}
+
+priv fn substitute(tpl: str, page: Page) -> str {
+    let out = std.text.Builder.new()
+    let i: u64 = 0
+    while (i < tpl.len()) {
+        if i + 1 < tpl.len() && tpl.byte(i) == 123 && tpl.byte(i + 1) == 123 {
+            let j = i + 2
+            let k = j
+            while (k + 1 < tpl.len() && !(tpl.byte(k) == 125 && tpl.byte(k + 1) == 125)) { k += 1 }
+            if k + 1 < tpl.len() && tpl.byte(k) == 125 && tpl.byte(k + 1) == 125 {
+                let name = tpl[j..k].clone().trim()
+                out.push_str(var_value(page, name))
+                i = k + 2
+                continue
+            }
+        }
+        let decoded = std.text.decode_char(tpl, i)
+        let _ = out.push_scalar(decoded.c)
+        i += decoded.len
+    }
+    out.finish()
+}

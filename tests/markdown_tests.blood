@@ -1,0 +1,177 @@
+namespace bloody_web_clipper
+
+priv fn sample_page(title: str, source_url: str, body_markdown: str) -> Page {
+    Page {
+        title: title.clone(),
+        source_url: source_url.clone(),
+        final_url: source_url.clone(),
+        canonical_url: "",
+        description: "",
+        language: "",
+        publisher: "",
+        authors: [],
+        published_at: "",
+        modified_at: "",
+        clipped_at: "1970-01-01T00:00:00Z",
+        content_type: "article",
+        body_markdown: body_markdown.clone(),
+        schema_type: "",
+        image_urls: [],
+        audio_urls: [],
+        article_links: [],
+        assets: [],
+        ai_text: "",
+        ai_task: "",
+        ai_usage: "",
+        raw_html: "",
+        fetch_content_type: "",
+        extraction_notes: "",
+    }
+}
+
+test "renders title and source URL as quoted YAML frontmatter" {
+    let page = sample_page("A \"quoted\" title", "https://example.org/a?x=1&y=2", "# Heading\n\nA paragraph.")
+    assert render(page) == "---\ntitle: \"A \\\"quoted\\\" title\"\nsource_url: \"https://example.org/a?x=1&y=2\"\nfinal_url: \"https://example.org/a?x=1&y=2\"\nclipped_at: \"1970-01-01T00:00:00Z\"\ncontent_type: \"article\"\n---\n\n# Heading\n\nA paragraph.\n"
+}
+
+test "escapes newlines in frontmatter values" {
+    let page = sample_page("First\nSecond", "https://example.org", "Body")
+    assert render(page).contains("title: \"First\\nSecond\"\n")
+}
+
+test "escapes YAML control characters and preserves Unicode" {
+    let title = std.text.Builder.new()
+    title.push_str("日本語 ")
+    title.push_scalar(1)
+    let page = sample_page(title.finish(), "https://example.org", "Body")
+    let rendered = render(page)
+    assert rendered.contains("title: \"日本語 \\u0001\"\n")
+}
+
+test "generates a bounded safe filename from a title" {
+    assert filename_for_title("  A Very Unsafe: Page/Title?  ") == "a-very-unsafe-page-title"
+    assert filename_for_title("!!!") == "clip"
+    assert filename_for_title("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}
+
+test "does not leave a trailing separator for punctuation at title end" {
+    assert filename_for_title("David Sacks takes a blowtorch to him!") == "david-sacks-takes-a-blowtorch-to-him"
+}
+
+test "writes a page and refuses to overwrite the generated path" {
+    provide { std.sys.MemFs } {
+        let page = sample_page("Fixture Article", "https://example.org/article", "Body")
+        let first = write_page(page, "clips")?
+        assert first == .Some("clips/fixture-article.md")
+        let second = write_page(page, "clips")?
+        assert second == .None
+        assert std.sys.Fs.read_text("clips/fixture-article.md")?.contains("source_url: \"https://example.org/article\"")
+    }
+}
+
+test "omits empty optional metadata and quotes author lists" {
+    let page = sample_page("T", "https://example.org", "Body")
+    page.canonical_url = "https://example.org/c"
+    page.authors = ["Ada", "Grace"]
+    let rendered = render(page)
+    assert rendered.contains("canonical_url: \"https://example.org/c\"")
+    assert rendered.contains("author:\n  - \"Ada\"\n  - \"Grace\"\n")
+    assert !rendered.contains("description:")
+    assert !rendered.contains("publisher:")
+}
+
+test "frontmatter none is body only" {
+    let page = sample_page("T", "https://example.org", "Body")
+    let options = ClipOptions.defaults()
+    options.frontmatter = "none"
+    let rendered = render_with(page, options)
+    assert rendered == "Body\n"
+    assert !rendered.contains("---")
+}
+
+test "no-metadata omits extra YAML keys" {
+    let page = sample_page("T", "https://example.org", "Body")
+    page.description = "secret"
+    page.authors = ["Ada"]
+    let options = ClipOptions.defaults()
+    options.metadata = false
+    let rendered = render_with(page, options)
+    assert rendered.contains("source_url:")
+    assert rendered.contains("clipped_at:")
+    assert !rendered.contains("description:")
+    assert !rendered.contains("author:")
+}
+
+test "writes json html and source sidecars" {
+    provide { std.sys.MemFs } {
+        let page = sample_page("Fixture Article", "https://example.org/article", "Body")
+        page.raw_html = "<html></html>"
+        page.fetch_content_type = "text/html"
+        let options = ClipOptions.defaults()
+        options.raw_html = "sidecar"
+        options.source_snapshot = true
+        options.save_extraction_json = true
+        let written = write_clip(page, "clips", options)?
+        assert written == .Some("clips/fixture-article.md")
+        assert std.sys.Fs.read_text("clips/fixture-article.html")?.contains("<html>")
+        assert std.sys.Fs.read_text("clips/fixture-article.source.txt")?.contains("source_url: https://example.org/article")
+        assert std.sys.Fs.read_text("clips/fixture-article.extract.json")?.contains("\"title\":\"Fixture Article\"")
+    }
+}
+
+test "preflights sidecar collisions before writing markdown" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("clips")?
+        std.sys.write_text("clips/fixture-article.extract.json", "keep")?
+        let page = sample_page("Fixture Article", "https://example.org/article", "Body")
+        let options = ClipOptions.defaults()
+        options.save_extraction_json = true
+        assert write_clip(page, "clips", options)? == .None
+        assert !std.sys.Fs.exists("clips/fixture-article.md")?
+        assert std.sys.Fs.read_text("clips/fixture-article.extract.json")? == "keep"
+    }
+}
+
+test "overwrite replaces markdown and requested sidecars as one staged clip" {
+    provide { std.sys.MemFs } {
+        let page = sample_page("Fixture Article", "https://example.org/article", "Original")
+        page.raw_html = "<html>old</html>"
+        let options = ClipOptions.defaults()
+        options.raw_html = "sidecar"
+        options.save_extraction_json = true
+        assert write_clip(page, "clips", options)? == .Some("clips/fixture-article.md")
+        page.body_markdown = "Replacement"
+        page.raw_html = "<html>new</html>"
+        page.description = "updated metadata"
+        options.overwrite = true
+        assert write_clip(page, "clips", options)? == .Some("clips/fixture-article.md")
+        assert std.sys.Fs.read_text("clips/fixture-article.md")?.contains("Replacement")
+        assert std.sys.Fs.read_text("clips/fixture-article.html")? == "<html>new</html>"
+        assert std.sys.Fs.read_text("clips/fixture-article.extract.json")?.contains("updated metadata")
+    }
+}
+
+test "rejects escaping asset paths before creating output" {
+    provide { std.sys.MemFs } {
+        let page = sample_page("Fixture Article", "https://example.org/article", "Body")
+        page.assets = [Asset { rel_path: "assets/../../outside.bin", data: std.bytes.of_str("unsafe") }]
+        let written = write_clip(page, "clips", ClipOptions.defaults())?
+        assert written == .None
+        assert !std.sys.Fs.exists("clips")?
+    }
+}
+
+test "overwrite keeps the prior bundled clip intact when an asset path is invalid" {
+    provide { std.sys.MemFs } {
+        let page = sample_page("Fixture Article", "https://example.org/article", "Original")
+        page.assets = [Asset { rel_path: "assets/one.bin", data: std.bytes.of_str("one") }]
+        assert write_clip(page, "clips", ClipOptions.defaults())? == .Some("clips/fixture-article/article.md")
+        page.body_markdown = "Replacement"
+        page.assets = [Asset { rel_path: "../escape.bin", data: std.bytes.of_str("unsafe") }]
+        let options = ClipOptions.defaults()
+        options.overwrite = true
+        assert write_clip(page, "clips", options)? == .None
+        assert std.sys.Fs.read_text("clips/fixture-article/article.md")?.contains("Original")
+        assert std.sys.Fs.read_text("clips/fixture-article/assets/one.bin")? == "one"
+    }
+}

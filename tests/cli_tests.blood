@@ -1,0 +1,313 @@
+namespace bloody_web_clipper
+
+priv fn sample_cli(url: str, output_dir: str, stdout: bool) -> Cli {
+    Cli {
+        url: [url.clone()],
+        output_dir: output_dir.clone(),
+        stdout: stdout,
+        urls_file: "",
+        filename_template: "",
+        template_file: "",
+        template_vars: false,
+        overwrite: false,
+        dry_run: false,
+        verbose: false,
+        quiet: false,
+        format: "markdown",
+        timeout_ms: "20000",
+        user_agent: "",
+        content: "article",
+        selector: "",
+        include_selectors: [],
+        exclude_selectors: [],
+        no_reader_mode: false,
+        keep_comments: false,
+        keep_navigation: false,
+        links: "inline",
+        link_targets: "all",
+        link_metadata: false,
+        fetch_linked_pages: false,
+        selection: "",
+        selection_file: "",
+        images: "reference",
+        videos: "reference",
+        audio: "reference",
+        embeds: "reference",
+        no_image_alt: false,
+        image_min_width: "0",
+        media_dir: "assets",
+        max_media_count: "20",
+        image_max_size: "2000000",
+        tables: "preserve",
+        table_format: "markdown",
+        no_structured_data: false,
+        no_meta_tags: false,
+        microdata: false,
+        no_metadata: false,
+        frontmatter: "yaml",
+        raw_html: "none",
+        save_extraction_json: false,
+        source_snapshot: false,
+        ai: false,
+        ai_provider: "",
+        ai_model: "",
+        ai_task: "summary",
+        ai_prompt_file: "",
+        ai_output: "append",
+        ai_budget: "2000",
+    }
+}
+
+test "clips a stubbed article to stdout" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><title>Fixture Article</title><h1>Fixture Article</h1><p>Hello</p></html>")
+        provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let args = sample_cli("https://example.org/article", "clips", true)
+            assert dispatch(args)? == 0
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("title: \"Fixture Article\"")
+            assert out.contains("source_url: \"https://example.org/article\"")
+            assert out.contains("Hello")
+        }
+    }
+}
+
+test "writes a clip file and refuses a second write" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><title>Fixture Article</title><p>Hello</p></html>")
+        provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let args = sample_cli("https://example.org/article", "clips", false)
+            assert dispatch(args)? == 0
+            assert std.sys.Stdio.Capture.stdout_text()?.contains("Wrote clips/fixture-article.md")
+            assert dispatch(args)? == 1
+            let err = std.sys.Stdio.Capture.stderr_text()?
+            assert err.contains("error: clip already exists")
+            assert err.contains("code: Exists")
+            assert err.contains("url: https://example.org/article")
+            assert err.contains("pass --overwrite")
+        }
+    }
+}
+
+test "batch reports same-title output collisions and preserves the first clip" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/first", 200u16, "<html><title>Shared Title</title><article><p>First body.</p></article></html>")
+        http.ClientStubCtrl.on_get("/second", 200u16, "<html><title>Shared Title</title><article><p>Second body.</p></article></html>")
+        provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let args = sample_cli("https://example.org/first", "clips", false)
+            args.url = ["https://example.org/first", "https://example.org/second"]
+            assert dispatch(args)? == 1
+            let err = std.sys.Stdio.Capture.stderr_text()?
+            assert err.contains("error: batch output collision")
+            assert err.contains("code: OutputCollision")
+            assert err.contains("url: https://example.org/second")
+            assert err.contains("conflicts with URL: https://example.org/first")
+            assert err.contains("destination: clips/shared-title.md")
+            let saved = std.sys.Fs.read_text("clips/shared-title.md")?
+            assert saved.contains("First body.")
+            assert !saved.contains("Second body.")
+        }
+    }
+}
+
+test "rejects unsupported argument shape" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let args = sample_cli("https://example.org/article", "clips", false)
+            args.url = []
+            assert dispatch(args)? == 2
+            let err = std.sys.Stdio.Capture.stderr_text()?
+            assert err.contains("error: expected a URL")
+            assert err.contains("code: Usage")
+            assert err.contains("clip [OPTION]... [--] [URL]...")
+        }
+    }
+}
+
+test "parses repeatable selector flags" {
+    let parsed = cli.parse<Cli>(["https://example.org/a", "--include-selector", ".keep", "--include-selector", "#also", "--exclude-selector", ".ad", "--content", "full-page", "--links", "none"])?
+    assert parsed.include_selectors.len() == 2
+    assert parsed.include_selectors[0] == ".keep"
+    assert parsed.include_selectors[1] == "#also"
+    assert parsed.exclude_selectors.len() == 1
+    assert parsed.exclude_selectors[0] == ".ad"
+    assert parsed.content == "full-page"
+    assert parsed.links == "none"
+}
+
+test "stdout appendix and full-page flags" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><body><nav><p>Nav</p></nav><article><p>See <a href=\"https://example.org/x\">here</a></p></article></body></html>")
+        provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let args = sample_cli("https://example.org/article", "clips", true)
+            args.content = "full-page"
+            args.links = "appendix"
+            assert dispatch(args)? == 0
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("Nav")
+            assert out.contains("## Links")
+            assert out.contains("content_type: \"full-page\"")
+        }
+    }
+}
+
+test "inspect prints diagnostics and writes no files" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><title>Fixture Article</title><p>Hello</p></html>")
+        provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let args = sample_cli("inspect", "clips", false)
+            args.url = ["inspect", "https://example.org/article"]
+            assert dispatch(args)? == 0
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("title: Fixture Article")
+            assert out.contains("source_url: https://example.org/article")
+            assert !std.sys.Fs.exists("clips/fixture-article.md")?
+        }
+    }
+}
+
+test "dry-run does not write a clip" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><title>Fixture Article</title><p>Hello</p></html>")
+        provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let args = sample_cli("https://example.org/article", "clips", false)
+            args.dry_run = true
+            assert dispatch(args)? == 0
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("Would write: clips/fixture-article.md")
+            assert !std.sys.Fs.exists("clips/fixture-article.md")?
+        }
+    }
+}
+
+test "dry-run skips media, linked-page, and AI requests" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><title>Fixture Article</title><article><p>Hello</p><img src=\"https://example.org/image.png\" alt=\"Photo\"><a href=\"https://example.org/linked\">Linked</a></article></html>")
+        provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let args = sample_cli("https://example.org/article", "clips", false)
+            args.dry_run = true
+            args.images = "download"
+            args.fetch_linked_pages = true
+            args.ai = true
+            args.ai_provider = "https://example.org"
+            assert dispatch(args)? == 0
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("Would write: clips/fixture-article.md")
+            assert out.contains("assets: 0")
+            assert !out.contains("Linked pages")
+            let err = std.sys.Stdio.Capture.stderr_text()?
+            assert !err.contains("Sending title")
+            assert !std.sys.Fs.exists("clips")?
+        }
+    }
+}
+
+test "parses GNU -- so later tokens are operands" {
+    let parsed = cli.parse<Cli>(["--stdout", "--", "https://example.org/a"])?
+    assert parsed.stdout
+    assert parsed.url.len() == 1
+    assert parsed.url[0] == "https://example.org/a"
+    let hyphen = cli.parse<Cli>(["--content", "article", "--", "--not-a-flag"])?
+    assert hyphen.content == "article"
+    assert hyphen.url.len() == 1
+    assert hyphen.url[0] == "--not-a-flag"
+}
+
+test "parses format and rejects non-markdown through options mapping" {
+    let parsed = cli.parse<Cli>(["https://example.org/a", "--format", "markdown", "--frontmatter", "none", "--image-min-width", "64"])?
+    assert parsed.format == "markdown"
+    assert parsed.frontmatter == "none"
+    assert parsed.image_min_width == "64"
+}
+
+test "rejects malformed and overflowing numeric CLI values with option names" {
+    let args = sample_cli("https://example.org/a", "clips", false)
+    args.timeout_ms = "fast"
+    assert cli_numeric_error(args).contains("--timeout requires an unsigned integer")
+    args.timeout_ms = "20000"
+    args.image_min_width = "18446744073709551616"
+    assert cli_numeric_error(args).contains("--image-min-width value")
+    args.image_min_width = "0"
+    args.image_max_size = "big"
+    assert cli_numeric_error(args).contains("--image-max-size requires an unsigned integer")
+    args.image_max_size = "2000000"
+    args.max_media_count = "many"
+    assert cli_numeric_error(args).contains("--max-media-count requires an unsigned integer")
+    args.max_media_count = "20"
+    args.ai_budget = "0"
+    assert cli_numeric_error(args).contains("--ai-budget must be between 1 and 1000000")
+}
+
+test "numeric option errors stop dispatch before fetching" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let args = sample_cli("https://example.org/article", "clips", false)
+            args.timeout_ms = "0"
+            assert dispatch(args)? == 2
+            let err = std.sys.Stdio.Capture.stderr_text()?
+            assert err.contains("error: invalid numeric option")
+            assert err.contains("--timeout must be between 1 and 600000")
+            assert !err.contains("url:")
+            assert !std.sys.Fs.exists("clips")?
+        }
+    }
+}
+
+test "stdout with frontmatter none omits yaml" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><title>Fixture Article</title><p>Hello</p></html>")
+        provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let args = sample_cli("https://example.org/article", "clips", true)
+            args.frontmatter = "none"
+            assert dispatch(args)? == 0
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("Hello")
+            assert !out.contains("title: \"Fixture Article\"")
+        }
+    }
+}
+
+test "stdout turns audio downloads into references without fetching assets" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><title>Fixture</title><article><p>Listen</p><audio src=\"/clip.mp3\"></audio></article></html>")
+        provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let args = sample_cli("https://example.org/article", "clips", true)
+            args.audio = "download"
+            assert dispatch(args)? == 0
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("https://example.org/clip.mp3")
+            assert !out.contains("assets/audio-")
+            assert !std.sys.Fs.exists("clips")?
+        }
+    }
+}
+
+test "prints structured not-found errors" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/missing", 404u16, "gone")
+        provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Empty } {
+            let args = sample_cli("https://example.org/missing", "clips", false)
+            assert dispatch(args)? == 1
+            let err = std.sys.Stdio.Capture.stderr_text()?
+            assert err.contains("error: not found")
+            assert err.contains("code: NotFound")
+            assert err.contains("url: https://example.org/missing")
+        }
+    }
+}
+
+test "prints AI usage on stderr" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><title>Fixture Article</title><p>Hello</p></html>")
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, "{\"choices\":[{\"message\":{\"content\":\"Sum.\"}}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1,\"total_tokens\":4}}")
+        provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Fixed(std.sys.EnvMap.from([("OPENAI_API_KEY", "sk-test")])?) } {
+            let args = sample_cli("https://example.org/article", "clips", true)
+            args.ai = true
+            args.ai_provider = "https://example.org"
+            args.ai_budget = "50000"
+            assert dispatch(args)? == 0
+            let err = std.sys.Stdio.Capture.stderr_text()?
+            assert err.contains("AI usage: prompt_tokens=3 completion_tokens=1 total_tokens=4")
+        }
+    }
+}

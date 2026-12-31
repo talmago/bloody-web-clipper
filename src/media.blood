@@ -1,0 +1,191 @@
+namespace bloody_web_clipper
+
+// Media references, Markdown emission, and optional SSRF-safe downloads.
+
+/// A downloaded media file to write beside its clip.
+pub struct Asset {
+    pub rel_path: str,
+    pub data: Vec<u8>,
+}
+
+
+priv fn push_media_block(mut body: std.text.Builder, mut pending_blank: bool, line: str) {
+    start_block(mut body, pending_blank, false)
+    pending_blank = true
+    body.push_str(line)
+}
+
+/// Emit an image as Markdown and record its absolute URL for optional download.
+pub fn emit_image(
+    href: str,
+    alt: str,
+    title: str,
+    options: ClipOptions,
+    mut body: std.text.Builder,
+    mut pending_blank: bool,
+    mut image_urls: Vec<str>,
+    caption: str,
+) {
+    if options.images == "none" || href.is_empty() { return }
+    let line = std.text.Builder.new()
+    line.push_str("![")
+    line.push_str(alt)
+    line.push_str("](")
+    line.push_str(href)
+    if options.image_alt && !title.is_empty() {
+        line.push_str(" \"")
+        line.push_str(title)
+        line.push_str("\"")
+    }
+    line.push_str(")")
+    if !caption.is_empty() {
+        line.push_str("\n*")
+        line.push_str(caption)
+        line.push_str("*")
+    }
+    push_media_block(mut body, mut pending_blank, line.finish())
+    image_urls.push(href.clone())
+}
+
+pub fn emit_av(
+    kind: str,
+    href: str,
+    mode: str,
+    mut body: std.text.Builder,
+    mut pending_blank: bool,
+    mut audio_urls: Vec<str>,
+) {
+    if mode == "none" { return }
+    if href.is_empty() { return }
+    if kind == "audio" { audio_urls.push(href.clone()) }
+    let line = std.text.Builder.new()
+    if mode == "placeholder" {
+        line.push_str("[")
+        line.push_str(kind)
+        line.push_str(": ")
+        line.push_str(href)
+        line.push_str("]")
+    } else {
+        line.push_str("[")
+        line.push_str(kind)
+        line.push_str("](")
+        line.push_str(href)
+        line.push_str(")")
+    }
+    push_media_block(mut body, mut pending_blank, line.finish())
+}
+
+priv fn image_ext(url: str, content_type: str) -> str {
+    let lower = std.text.ascii_lower_str(content_type)
+    if lower.contains("png") { return "png" }
+    if lower.contains("jpeg") || lower.contains("jpg") { return "jpg" }
+    if lower.contains("gif") { return "gif" }
+    if lower.contains("webp") { return "webp" }
+    if lower.contains("svg") { return "svg" }
+    let parsed = std.url.parse(url) catch { std.Malformed => return "img" }
+    let p = parsed.path
+    if p.ends_with(".png") { return "png" }
+    if p.ends_with(".jpg") || p.ends_with(".jpeg") { return "jpg" }
+    if p.ends_with(".gif") { return "gif" }
+    if p.ends_with(".webp") { return "webp" }
+    if p.ends_with(".svg") { return "svg" }
+    "img"
+}
+
+/// Fetch image URLs with the same SSRF rules as page GET and rewrite Markdown to relative paths.
+pub fn localize_images(move page: Page, options: ClipOptions) -> Page needs { http.Client } fails { Error } {
+    let assets: Vec<Asset> = []
+    let body = page.body_markdown.clone()
+    let n: u64 = 0
+    if options.images == "download" {
+        for url in page.image_urls {
+            if n >= options.max_media_count { break }
+            let fetched = get_bytes_with(url, options.image_max_bytes, options) catch {
+                Error.InvalidUrl => continue,
+                Error.UnsupportedScheme => continue,
+                Error.CredentialsNotAllowed => continue,
+                Error.UnsafeDestination => continue,
+                Error.NetworkError => continue,
+                Error.TimedOut => continue,
+                Error.ResponseTooLarge => continue,
+                Error.UnsupportedContent => continue,
+                Error.AccessDenied => continue,
+                Error.NotFound => continue,
+                Error.PaywallOrLoginRequired => continue,
+                Error.ExtractionFailed => continue,
+                other => fail other,
+            }
+            if !image_content_type(fetched.content_type) { continue }
+            n += 1
+            let name = padded_media_name("image-", n, image_ext(url, fetched.content_type))
+            let rel = "${options.media_dir}/${name}"
+            body = body.replace(url, rel)
+            assets.push(Asset { rel_path: rel, data: fetched.body })
+        }
+    }
+    if options.audio == "download" {
+        for url in page.audio_urls {
+            if n >= options.max_media_count { break }
+            let fetched = get_bytes_with(url, options.image_max_bytes, options) catch {
+                Error.InvalidUrl => continue,
+                Error.UnsupportedScheme => continue,
+                Error.CredentialsNotAllowed => continue,
+                Error.UnsafeDestination => continue,
+                Error.NetworkError => continue,
+                Error.TimedOut => continue,
+                Error.ResponseTooLarge => continue,
+                Error.UnsupportedContent => continue,
+                Error.AccessDenied => continue,
+                Error.NotFound => continue,
+                Error.PaywallOrLoginRequired => continue,
+                Error.ExtractionFailed => continue,
+                other => fail other,
+            }
+            if !audio_content_type(fetched.content_type) { continue }
+            n += 1
+            let name = padded_media_name("audio-", n, audio_ext(url, fetched.content_type))
+            let rel = "${options.media_dir}/${name}"
+            body = body.replace(url, rel)
+            assets.push(Asset { rel_path: rel, data: fetched.body })
+        }
+    }
+    page.body_markdown = body
+    page.assets = assets
+    page
+}
+
+priv fn padded_media_name(prefix: str, n: u64, ext: str) -> str {
+    let name = std.text.Builder.new()
+    name.push_str(prefix)
+    if n < 10 { name.push_str("00") } else if n < 100 { name.push_str("0") }
+    name.push_u64(n)
+    name.push_byte(46)
+    name.push_str(ext)
+    name.finish()
+}
+
+priv fn audio_ext(url: str, content_type: str) -> str {
+    let lower = std.text.ascii_lower_str(content_type)
+    if lower.contains("mpeg") || lower.contains("mp3") { return "mp3" }
+    if lower.contains("wav") { return "wav" }
+    if lower.contains("ogg") { return "ogg" }
+    if lower.contains("mp4") || lower.contains("m4a") { return "m4a" }
+    let parsed = std.url.parse(url) catch { std.Malformed => return "audio" }
+    let p = parsed.path
+    if p.ends_with(".mp3") { return "mp3" }
+    if p.ends_with(".wav") { return "wav" }
+    if p.ends_with(".ogg") { return "ogg" }
+    if p.ends_with(".m4a") { return "m4a" }
+    "audio"
+}
+
+priv fn image_content_type(header: str) -> bool {
+    let lower = std.text.ascii_lower_str(header)
+    lower.trim().starts_with("image/")
+}
+
+priv fn audio_content_type(header: str) -> bool {
+    let lower = std.text.ascii_lower_str(header)
+    let value = lower.trim()
+    value.starts_with("audio/") || value.starts_with("application/ogg")
+}

@@ -1,0 +1,33 @@
+namespace bloody_web_clipper
+
+test "substitutes template variables and sanitizes filenames" {
+    let page = Page {
+        title: "Hello World",
+        source_url: "https://example.org/a",
+        final_url: "https://example.org/a",
+        canonical_url: "",
+        description: "",
+        language: "en",
+        publisher: "",
+        authors: ["Ada"],
+        published_at: "",
+        modified_at: "",
+        clipped_at: "1970-01-01T00:00:00Z",
+        content_type: "article",
+        body_markdown: "Body",
+        schema_type: "",
+        image_urls: [],
+        audio_urls: [],
+        article_links: [],
+        assets: [],
+        ai_text: "",
+        ai_task: "",
+        ai_usage: "",
+        raw_html: "",
+        fetch_content_type: "",
+        extraction_notes: "",
+    }
+    assert apply_template("# {{title}}\n{{body}}\nby {{author}}", page) == "# Hello World\nBody\nby Ada"
+    assert filename_from_template("{{title}}", page) == "hello-world"
+    assert template_var_names().contains("source_url")
+}

@@ -1,0 +1,157 @@
+namespace bloody_web_clipper
+
+// HTTP fetching, URL validation, redirects, response types, and error mapping.
+//
+// The CLI transport refuses private destinations and retains TLS verification. Libraries that
+// provide their own `http.Client` must keep the transport's private-address policy disabled.
+
+pub const USER_AGENT: str = "bloody-web-clipper/0.1.0"
+pub const MAX_RESPONSE_BYTES: u64 = 5_000_000
+pub const MAX_REDIRECTS: u32 = 5
+
+/// Body and final URL after a successful GET.
+pub struct Response {
+    pub body: str,
+    pub final_url: str,
+    pub content_type: str,
+}
+
+/// Parse an HTTP(S) URL and reject credentials and unsupported schemes.
+pub fn checked_url(text: str) -> std.url.Url fails { Error } {
+    let parsed = std.url.parse(text) catch { std.Malformed => fail .InvalidUrl }
+    if parsed.scheme != "http" && parsed.scheme != "https" { fail .UnsupportedScheme }
+    if parsed.host.is_empty() { fail .InvalidUrl }
+    if !parsed.userinfo.is_empty() { fail .CredentialsNotAllowed }
+    // Reject literal non-global addresses here as well as in the transport's DNS policy.
+    let host = parsed.host
+    let literal = if host.starts_with("[") && host.ends_with("]") { host[1..host.len() - 1] } else { host }
+    if http.is_private(literal) { fail .UnsafeDestination }
+    parsed
+}
+
+/// GET a public HTTP(S) page. Callers provide `http.Client` (live or stub).
+/// Live transports must have private-address access disabled to protect DNS names.
+pub fn get(url: str) -> Response needs { http.Client } fails { Error } {
+    get_with(url, ClipOptions.defaults())?
+}
+
+/// GET using timeout and user-agent from `options`.
+pub fn get_with(url: str, options: ClipOptions) -> Response needs { http.Client } fails { Error } {
+    let resp = execute_public_get(url, MAX_RESPONSE_BYTES, options)?
+    let ct = resp.header("content-type") ?? ""
+    if !html_content_type(resp.header("content-type")) { fail .UnsupportedContent }
+    if !utf8_charset(ct) { fail .UnsupportedContent }
+    let body = resp.text() catch { _ => fail .UnsupportedContent }
+    let final_url = if resp.url.is_empty() { url.clone() } else { resp.url }
+    Response { body: body, final_url: final_url, content_type: ct }
+}
+
+/// Body bytes after a successful GET (images and other non-HTML resources).
+pub struct BytesResponse {
+    pub body: Vec<u8>,
+    pub content_type: str,
+}
+
+/// GET a public HTTP(S) resource as bytes with a caller-supplied size cap.
+pub fn get_bytes(url: str, max_bytes: u64) -> BytesResponse needs { http.Client } fails { Error } {
+    get_bytes_with(url, max_bytes, ClipOptions.defaults())?
+}
+
+/// Fetch bytes with timeout and user-agent settings from `options`.
+pub fn get_bytes_with(url: str, max_bytes: u64, options: ClipOptions) -> BytesResponse needs { http.Client } fails { Error } {
+    let cap = if max_bytes == 0 { MAX_RESPONSE_BYTES } else { max_bytes }
+    let resp = execute_public_get(url, cap, options)?
+    let ct = resp.header("content-type") ?? ""
+    BytesResponse { body: resp.bytes().to_vec(), content_type: ct }
+}
+
+priv fn execute_public_get(url: str, max_bytes: u64, options: ClipOptions) -> http.ClientResponse needs { http.Client } fails { Error } {
+    let ua = if options.user_agent.is_empty() { USER_AGENT } else { options.user_agent.clone() }
+    let timeout = if options.timeout_ms == 0 { 20_000 } else { options.timeout_ms }
+    let current = url.clone()
+    loop (current: str = current, redirects: u32 = 0u32) {
+        let parsed = checked_url(current)?
+        let req = http.ClientRequest.get(current).with_header("User-Agent", ua) catch { _ => fail .NetworkError }
+        let req = req.with_timeout(http.ClientTimeout {
+            connect_ms: timeout,
+            headers_ms: timeout,
+            total_ms: timeout,
+            idle_ms: timeout,
+        })
+        let req = req.with_max_response_bytes(max_bytes)
+        // Each hop is a fresh client request. URL policy is re-applied here; the live transport
+        // must also deny private addresses after DNS resolution before dialing.
+        let resp = http.Client.execute(req) catch { e => fail from_client(e) }
+        if !is_redirect_status(resp.status) { return finish_response(resp)? }
+        let location = resp.header("location") ?? ""
+        if location.is_empty() { return finish_response(resp)? }
+        if redirects >= MAX_REDIRECTS { fail .NetworkError }
+        let target = std.url.resolve(current, location) catch { std.Malformed => fail .NetworkError }
+        let next = target.text
+        let next_url = checked_url(next)?
+        if parsed.scheme == "https" && next_url.scheme == "http" { fail .UnsafeDestination }
+        std.crypto.Wipe.wipe_in_place(mut resp.body)
+        continue(next, redirects + 1u32)
+    }
+}
+
+priv fn finish_response(move resp: http.ClientResponse) -> http.ClientResponse fails { Error } {
+    if !resp.is_ok() { fail from_status(resp.status) }
+    let mitigated = resp.header("cf-mitigated") ?? ""
+    if !mitigated.is_empty() { fail .AccessDenied }
+    resp
+}
+
+priv fn is_redirect_status(status: u16) -> bool {
+    status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+}
+
+priv fn utf8_charset(content_type: str) -> bool {
+    let lower = std.text.ascii_lower_str(content_type)
+    let marker = "charset="
+    let at = lower.find(marker) ?? return true
+    let raw = lower[at + marker.len()..].trim()
+    let end = raw.find(";") ?? raw.len()
+    let value = raw[0..end].trim()
+    value == "utf-8" || value == "utf8" || value == "\"utf-8\"" || value == "\"utf8\"" || value == "'utf-8'" || value == "'utf8'"
+}
+
+priv fn html_content_type(header: Option<str>) -> bool {
+    let .Some(raw) = header else { return true }
+    let lower = std.text.ascii_lower_str(raw)
+    lower.contains("html")
+}
+
+priv fn from_status(status: u16) -> Error {
+    if status == 401 || status == 403 { return .AccessDenied }
+    if status == 404 || status == 410 { return .NotFound }
+    if status == 402 || status == 407 { return .PaywallOrLoginRequired }
+    .NetworkError
+}
+
+priv fn from_client(err: http.ClientError) -> Error {
+    match err {
+        .Request { kind, .. } => match kind {
+            .InvalidUrl { .. } => .InvalidUrl,
+            .InvalidHeader { .. } => .NetworkError,
+            .Insecure => .UnsupportedScheme,
+            .PrivateAddress { .. } => .UnsafeDestination,
+            .Downgrade { .. } => .UnsafeDestination,
+            .BadRedirect { .. } => .NetworkError,
+            .TooManyRedirects { .. } => .NetworkError,
+            .Connect { .. } => .NetworkError,
+            .Dns { .. } => .NetworkError,
+            .Tls { .. } => .NetworkError,
+            .Timeout { .. } => .TimedOut,
+            .Cancelled => .NetworkError,
+            .Transport { .. } => .NetworkError,
+            .BodyRead { .. } => .NetworkError,
+        },
+        .Response { status, kind, .. } => match kind {
+            .Status => from_status(status),
+            .BodyTooLarge { .. } => .ResponseTooLarge,
+            .Decode { .. } => .UnsupportedContent,
+            .Malformed { .. } => .ExtractionFailed,
+        },
+    }
+}

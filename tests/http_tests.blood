@@ -1,0 +1,189 @@
+namespace bloody_web_clipper
+
+/// Return a mixed public/private DNS answer so the live transport proves it filters every record.
+priv layer MixedPrivateLookup: http.HostLookup {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        let _ = host
+        ["93.184.216.34", "127.0.0.1"]
+    }
+}
+
+test "accepts HTTP and HTTPS URLs while rejecting credentials and other schemes" {
+    let https = checked_url("https://example.org/path?q=1")?
+    assert https.scheme == "https"
+    assert checked_url("http://example.org/")?.scheme == "http"
+    let ftp = try checked_url("ftp://example.org/file")
+    assert ftp.is_err()
+    let creds = try checked_url("https://user:password@example.org/")
+    assert creds.is_err()
+    let private4 = try checked_url("http://127.0.0.1/")
+    assert private4.is_err()
+    let private6 = try checked_url("http://[::1]/")
+    assert private6.is_err()
+    let file = try checked_url("file:///etc/passwd")
+    assert file.is_err()
+}
+
+test "get reads a stubbed HTML body" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><p>Hi</p></html>")
+        let fetched = get("https://example.org/article")?
+        assert fetched.body.contains("<p>Hi</p>")
+        assert fetched.final_url.contains("example.org")
+    }
+}
+
+test "get maps 404 to NotFound" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/missing", 404u16, "gone")
+        let result = try get("https://example.org/missing")
+        assert result is .Err(.NotFound)
+    }
+}
+
+test "get rejects a non-HTML content type" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let headers = http.ClientHeaders.new()
+        headers.set("Content-Type", "application/json")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(
+            http.Method.Get,
+            http.StubMatch.Exact { path: "/data" },
+            200u16,
+            move headers,
+            std.bytes.of_str("{\"a\":1}"),
+        ))
+        let result = try get("https://example.org/data")
+        assert result is .Err(.UnsupportedContent)
+    }
+}
+
+test "get_with fetches a second HTML path" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/article", 200u16, "<html><p>Hi</p></html>")
+        http.ClientStubCtrl.on_get("/more", 200u16, "<html><title>More Page</title></html>")
+        let first = get_with("https://example.org/article", ClipOptions.defaults())?
+        assert first.body.contains("Hi")
+        let second = get_with("https://example.org/more", ClipOptions.defaults())?
+        assert second.body.contains("More Page")
+        assert html_title(second.body) == "More Page"
+    }
+}
+
+test "redirect destinations are validated before the next request" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let headers = http.ClientHeaders.new()
+        headers.set("Location", "http://127.0.0.1/private")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(
+            http.Method.Get,
+            http.StubMatch.Exact { path: "/start" },
+            302u16,
+            move headers,
+            std.bytes.of_str(""),
+        ))
+        let result = try get("https://example.org/start")
+        assert result is .Err(.UnsafeDestination)
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "HTTPS redirects cannot downgrade to HTTP" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let headers = http.ClientHeaders.new()
+        headers.set("Location", "http://example.org/plain")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(
+            http.Method.Get,
+            http.StubMatch.Exact { path: "/start" },
+            302u16,
+            move headers,
+            std.bytes.of_str(""),
+        ))
+        let result = try get("https://example.org/start")
+        assert result is .Err(.UnsafeDestination)
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "redirect chains stop at the configured maximum" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let headers = http.ClientHeaders.new()
+        headers.set("Location", "/loop")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(
+            http.Method.Get,
+            http.StubMatch.Exact { path: "/loop" },
+            302u16,
+            move headers,
+            std.bytes.of_str(""),
+        ))
+        let result = try get("https://example.org/loop")
+        assert result is .Err(.NetworkError)
+        assert http.ClientStubCtrl.request_count() == 6
+    }
+}
+
+test "live transport rejects mixed public and private DNS answers before dialing" {
+    provide { tls.Unaudited } {
+        provide {
+            MixedPrivateLookup,
+            std.sys.Net.Live,
+            std.sys.Poll.Live,
+            std.sys.Clock.Live,
+            std.sys.Random.Live,
+            std.sys.TlsRoots.Empty,
+            http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: false }),
+        } {
+            let result = try get("http://mixed-addresses.example/")
+            assert result is .Err(.UnsafeDestination)
+        }
+    }
+}
+
+test "follows validated relative redirects and applies the response limit" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let headers = http.ClientHeaders.new()
+        headers.set("Location", "/final")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(
+            http.Method.Get,
+            http.StubMatch.Exact { path: "/start" },
+            302u16,
+            move headers,
+            std.bytes.of_str(""),
+        ))
+        http.ClientStubCtrl.on_get("/final", 200u16, "12345")
+        let options = ClipOptions.defaults()
+        let result = try get_bytes_with("https://example.org/start", 4, options)
+        assert result is .Err(.ResponseTooLarge)
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+}
+
+test "HTML accepts UTF-8 and rejects unsupported or malformed text" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/utf8", 200u16, "<html><p>café</p></html>")
+        let valid = get("https://example.org/utf8")?
+        assert valid.body.contains("café")
+
+        let latin_headers = http.ClientHeaders.new()
+        latin_headers.set("Content-Type", "text/html; charset=windows-1252")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(
+            http.Method.Get,
+            http.StubMatch.Exact { path: "/latin" },
+            200u16,
+            move latin_headers,
+            [0xe9u8],
+        ))
+        let latin = try get("https://example.org/latin")
+        assert latin is .Err(.UnsupportedContent)
+
+        let malformed_headers = http.ClientHeaders.new()
+        malformed_headers.set("Content-Type", "text/html; charset=utf-8")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(
+            http.Method.Get,
+            http.StubMatch.Exact { path: "/malformed" },
+            200u16,
+            move malformed_headers,
+            [0xffu8],
+        ))
+        let malformed = try get("https://example.org/malformed")
+        assert malformed is .Err(.UnsupportedContent)
+    }
+}
